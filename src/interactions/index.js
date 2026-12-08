@@ -3,7 +3,6 @@ const { showPreview } = require('../commands/atm');
 const preview = require('./atmPreview');
 const panel = require('./atmPanel');
 const { handlePdsDeleteButton, handlePdsDeleteCancel, handlePdsEditButton, handlePdsEditModal } = require('./pds');
-const { handleProgramConfirmButton, handleUnprogramButton } = require('./programmed');
 const { handleAvailableButton, handleManageButton } = require('./atmSession');
 const { handleSupervisorAccept, handleSupervisorModal, handleSupervisorRefuse } = require('./supervisor');
 const { handlePatrolModal } = require('./patrouille');
@@ -30,9 +29,6 @@ const componentHandlers = {
   'atm:send': preview.handleSendButton,
   'atm:sendok': preview.handleSendConfirm,
   'atm:force': showPreview,
-  // Sessions programmées
-  'atm:unprog': handleUnprogramButton,
-  'atm:progok': handleProgramConfirmButton,
   // Message public de la session
   'atm:dispo': handleAvailableButton,
   'atm:manage': handleManageButton,
@@ -48,6 +44,8 @@ const componentHandlers = {
   'atm:preplacepicksub': panel.handleReplacePickModal,
   'atm:pdriver': panel.handleDriverButton,
   'atm:pdriversub': panel.handleDriverModal,
+  'atm:pmanual': panel.handleManualButton,
+  'atm:pmanualsub': panel.handleManualModal,
   'atm:pinfo': panel.handleInfoButton,
   'atm:pinfosub': panel.handleInfoModal,
   'atm:pstart': panel.handleStartButton,

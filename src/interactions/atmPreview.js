@@ -2,7 +2,7 @@ const { isValidObjectId } = require('mongoose');
 const AtmDraft = require('../models/AtmDraft');
 const Supervisor = require('../models/Supervisor');
 const { config } = require('../config');
-const { MIN_POST_DELAY, PROGRAM_THRESHOLD, RADIOS, TENUES, VEHICLE_OTHER } = require('../atm/constants');
+const { MIN_POST_DELAY, RADIOS, TENUES, VEHICLE_OTHER } = require('../atm/constants');
 const { FIELDS, buildInfoModal, buildSupervisorChoiceModal, truncate } = require('../atm/modals');
 const { getPickerState, isSlotAvailable, toSlot } = require('../atm/datePicker');
 const { isDraftComplete, isRequestPending, renderPreview, renderSendConfirm } = require('../atm/preview');
@@ -17,14 +17,12 @@ const {
   isVehicleUsed,
   isCoAtm,
   isKnownPlate,
-  programSession,
   publishSession,
   resolveVehicle,
   sessionUrl,
   unknownPlateMessage,
 } = require('../atm/service');
 const { rememberPreview, sendSupervisionRequest } = require('../atm/supervision');
-const { toUnix } = require('../utils/date');
 const { ephemeralText, textMessage } = require('../utils/v2');
 const { logAction } = require('../utils/logger');
 const EMOJI = require('../emoji');
@@ -393,22 +391,11 @@ async function sendSession(interaction, id, confirmed) {
   // Suppression atomique : empêche un double envoi en cas de double clic.
   const claimed = await AtmDraft.findOneAndDelete({ _id: draft._id });
   if (!claimed) return interaction.deferUpdate();
-  logAction('BDD', `Suppression dans Session-ATM-Draft : brouillon ${claimed._id} (session postée ou programmée)`);
+  logAction('BDD', `Suppression dans Session-ATM-Draft : brouillon ${claimed._id} (session postée)`);
 
   await interaction.deferUpdate();
   try {
-    // Prévue dans plus de 5h : programmée, elle sera postée automatiquement 1h45 avant son début.
-    if (claimed.scheduledAt.getTime() - Date.now() > PROGRAM_THRESHOLD) {
-      const session = await programSession(interaction, claimed);
-      const ts = toUnix(session.scheduledAt);
-      const publish = toUnix(session.publishAt);
-      await interaction.editReply(
-        textMessage(
-          `${EMOJI.STATUT_PROGRAMMEE} **Session programmée** pour le <t:${ts}:d> à <t:${ts}:t>.\nElle sera postée automatiquement <t:${publish}:R> (à <t:${publish}:t>), 1h45 avant son début.`,
-        ),
-      );
-      return;
-    }
+    // La session est toujours postée tout de suite, même si elle est prévue dans plusieurs jours.
     const { message } = await publishSession(interaction, claimed);
     await interaction.editReply(textMessage(`${EMOJI.SUCCES} Session ATM publiée dans <#${message.channelId}> : ${message.url}`));
   } catch (error) {

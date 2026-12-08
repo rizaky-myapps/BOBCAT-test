@@ -18,6 +18,7 @@ const FIELDS = {
   cancelReason: 'raison',
   cancelDetails: 'raison_autre',
   agents: 'agents',
+  manualAgents: 'agents_main',
   driver: 'conducteur',
   moto: 'u2r',
   replacePrefix: 'remplacer_',

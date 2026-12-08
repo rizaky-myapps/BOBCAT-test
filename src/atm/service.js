@@ -8,7 +8,6 @@ const { renderSessionMessage } = require('./message');
 const {
   MAX_PLATE_LENGTH,
   MIN_DISPATCH,
-  PROGRAM_PUBLISH_BEFORE,
   RADIOS,
   SESSION_DURATION,
   VEHICLE_CAPACITY,
@@ -129,7 +128,7 @@ async function findTodaySessionsForUser(guildId, userId, now = new Date()) {
 /** Agents à dispatcher au minimum pour pouvoir commencer (en plus du CO-ATM et du superviseur). */
 const getMinAgents = (session) => Math.max(0, MIN_DISPATCH - (session.supervisorId ? 2 : 1));
 
-/** Session qui occupe son créneau : programmée, ou postée et en attente / en cours. */
+/** Session qui occupe son créneau : postée et en attente / en cours (ou ancienne session programmée pas encore postée). */
 const isActiveSession = (session) =>
   session.status === 'scheduled' || (['pending', 'in_progress'].includes(session.status) && Boolean(session.messageId));
 
@@ -295,29 +294,6 @@ async function publishSession(interaction, draft) {
   }
 }
 
-/**
- * Programme une session prévue dans plus de 5h : elle est enregistrée (statut « Programmée ») et sera
- * postée automatiquement 1h45 avant son heure de début.
- */
-async function programSession(interaction, draft) {
-  const session = await AtmSession.create({
-    ...sessionDataFromDraft(interaction.guild, draft),
-    status: 'scheduled',
-    publishAt: new Date(draft.scheduledAt.getTime() - PROGRAM_PUBLISH_BEFORE),
-  });
-  logAction('BDD', `Création dans Session-ATM : session ${session._id} (programmée)`);
-  logAction(
-    'Session',
-    `Session ${session._id} programmée par ${session.creatorId} (prévue le ${formatDateTime(session.scheduledAt, config.timezone)}, publication le ${formatDateTime(session.publishAt, config.timezone)})`,
-  );
-  return session;
-}
-
-/** Sessions programmées (pas encore postées) d'un membre. */
-function findProgrammedSessions(guildId, userId) {
-  return AtmSession.find({ guildId, creatorId: userId, status: 'scheduled' }).sort({ scheduledAt: 1 });
-}
-
 /** Déplace une session annulée ou terminée dans la corbeille (collection Session-ATM-Basket). */
 async function moveToBasket(session) {
   try {
@@ -369,8 +345,6 @@ module.exports = {
   fetchRechercheChannel,
   publishSession,
   postSessionMessage,
-  programSession,
-  findProgrammedSessions,
   moveToBasket,
   findSession,
   syncSessionMessage,

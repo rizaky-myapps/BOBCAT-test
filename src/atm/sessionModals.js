@@ -5,6 +5,7 @@ const {
   StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
+  UserSelectMenuBuilder,
 } = require('discord.js');
 const { CANCEL_REASONS, MAX_MALLETTES, TENUES, VEHICLE_OTHER } = require('./constants');
 const { FIELDS, selectLabel, truncate, vehicleOtherInput } = require('./modals');
@@ -61,6 +62,29 @@ function buildDispatchModal(session, options, slots) {
             .setMaxValues(Math.min(slots.maxAgents, options.length))
             .addOptions(options),
         ),
+    );
+}
+
+/**
+ * Modal « Gérer les agents à la main » : membres du serveur, qu'ils aient voté ou non.
+ * Les agents déjà dispatchés sont pré-sélectionnés ; la sélection remplace les agents du dispatch.
+ * @param {string[]} currentIds Agents déjà dispatchés.
+ * @param {{ vehicleSeats: number, maxAgents: number }} slots
+ */
+function buildManualDispatchModal(session, currentIds, slots) {
+  const description = `Qu'ils aient voté ou non. Entre 1 et ${slots.maxAgents} : ${slots.vehicleSeats} dans le véhicule, le ${slots.maxAgents}e en U2R.`;
+  const select = new UserSelectMenuBuilder()
+    .setCustomId(FIELDS.manualAgents)
+    .setPlaceholder('Sélectionne les agents')
+    .setRequired(true)
+    .setMinValues(1)
+    .setMaxValues(slots.maxAgents);
+  if (currentIds.length) select.setDefaultUsers(...currentIds.slice(0, slots.maxAgents));
+  return new ModalBuilder()
+    .setCustomId(`atm:pmanualsub:${session._id}`)
+    .setTitle('Agents à la main')
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Agents sur la session').setDescription(truncate(description, 100)).setUserSelectMenuComponent(select),
     );
 }
 
@@ -197,6 +221,7 @@ module.exports = {
   buildCancelModal,
   buildDispatchModal,
   buildDriverModal,
+  buildManualDispatchModal,
   buildReplaceModal,
   buildReplacePickModal,
   buildSessionInfoModal,

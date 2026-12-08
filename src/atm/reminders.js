@@ -128,4 +128,28 @@ async function sendDispatchReminders(client) {
   }
 }
 
-module.exports = { checkDispatchDeadlines, sendDispatchReminders };
+/**
+ * Prévient (ping) dans le salon RECHERCHE ATM les agents qui viennent d'être dispatchés sur la session
+ * (pas pour les agents gérés à la main). Renvoie le message envoyé, ou null.
+ */
+async function notifyDispatchedAgents(client, session, userIds) {
+  if (!userIds.length) return null;
+  const ts = toUnix(session.scheduledAt);
+  const mentions = userIds.map((userId) => `<@${userId}>`).join(', ');
+  const text =
+    userIds.length > 1
+      ? `${mentions}, vous avez été dispatchés sur la session ATM du <t:${ts}:d> à <t:${ts}:t> (<t:${ts}:R>).`
+      : `${mentions}, tu as été dispatché sur la session ATM du <t:${ts}:d> à <t:${ts}:t> (<t:${ts}:R>).`;
+  const message = textMessage(['## Dispatch : session ATM', text].join('\n'), { buttons: [sessionLinkButton(session)] });
+  try {
+    const channel = await fetchRechercheChannel(client, session);
+    const sent = await channel.send({ ...message, allowedMentions: { users: userIds } });
+    logAction('Dispatch', `Agents prévenus de leur dispatch sur la session ${session._id} : ${userIds.join(', ')} (${sent.url})`);
+    return sent;
+  } catch (error) {
+    console.error('[Sessions] Envoi du message de dispatch impossible :', error);
+    return null;
+  }
+}
+
+module.exports = { checkDispatchDeadlines, notifyDispatchedAgents, sendDispatchReminders };

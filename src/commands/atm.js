@@ -10,9 +10,7 @@ const {
 } = require('discord.js');
 const AtmDraft = require('../models/AtmDraft');
 const { renderPreview } = require('../atm/preview');
-const { findProgrammedSessions, findTodaySessionsForUser, sessionUrl } = require('../atm/service');
-const { config } = require('../config');
-const { formatDateTime, toUnix } = require('../utils/date');
+const { findTodaySessionsForUser, sessionUrl } = require('../atm/service');
 const { rememberPreview } = require('../atm/supervision');
 const { separator } = require('../utils/v2');
 const { logAction } = require('../utils/logger');
@@ -37,18 +35,11 @@ async function showPreview(interaction) {
 }
 
 /**
- * Message affiché avant l'aperçu quand le membre a des sessions programmées (avec « Déprogrammer » et
- * « Nouvelle session ») ou dirige / participe déjà à une session aujourd'hui (avec « Poster quand même »).
+ * Message affiché avant l'aperçu quand le membre dirige / participe déjà à une session aujourd'hui
+ * (avec « Poster quand même »).
  */
-function renderBeforePreview(programmed, today) {
+function renderBeforePreview(today) {
   const lines = [];
-  for (const session of programmed) {
-    const ts = toUnix(session.scheduledAt);
-    const publish = toUnix(session.publishAt);
-    lines.push(
-      `${EMOJI.STATUT_PROGRAMMEE} Ta session programmée du <t:${ts}:d> à <t:${ts}:t> sera postée <t:${publish}:R> (à <t:${publish}:t>).`,
-    );
-  }
   for (const { session, leads } of today) {
     lines.push(
       leads
@@ -58,25 +49,16 @@ function renderBeforePreview(programmed, today) {
   }
   lines.push(
     '',
-    programmed.length
-      ? 'Tu peux déprogrammer une session (elle ne sera jamais postée) ou en programmer une nouvelle, à une heure qui ne chevauche pas tes sessions (une session dure environ 1h30).'
-      : 'Tu peux quand même en poster une nouvelle avec le bouton ci-dessous, à une heure qui ne chevauche pas tes sessions (une session dure environ 1h30).',
+    'Tu peux quand même en poster une nouvelle avec le bouton ci-dessous, à une heure qui ne chevauche pas tes sessions (une session dure environ 1h30).',
   );
 
-  const buttons = programmed.slice(0, 4).map((session) =>
-    new ButtonBuilder()
-      .setCustomId(`atm:unprog:${session._id}`)
-      .setStyle(ButtonStyle.Danger)
-      .setEmoji(EMOJI.BOUTON_DEPROGRAMMER)
-      .setLabel(programmed.length > 1 ? `Déprogrammer (${formatDateTime(session.scheduledAt, config.timezone)})` : 'Déprogrammer'),
-  );
-  buttons.push(
+  const buttons = [
     new ButtonBuilder()
       .setCustomId('atm:force')
       .setStyle(ButtonStyle.Primary)
       .setEmoji(EMOJI.BOUTON_NOUVELLE_SESSION)
-      .setLabel(programmed.length ? 'Nouvelle session' : 'Poster quand même'),
-  );
+      .setLabel('Poster quand même'),
+  ];
 
   const container = new ContainerBuilder()
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')))
@@ -97,15 +79,11 @@ module.exports = {
 
   /**
    * Envoie l'aperçu (éphémère) du message de session, configurable via ses boutons.
-   * Si le membre a des sessions programmées, ou dirige / participe déjà à une session aujourd'hui,
-   * il en est d'abord informé.
+   * Si le membre dirige / participe déjà à une session aujourd'hui, il en est d'abord informé.
    */
   async execute(interaction) {
-    const [programmed, today] = await Promise.all([
-      findProgrammedSessions(interaction.guildId, interaction.user.id),
-      findTodaySessionsForUser(interaction.guildId, interaction.user.id),
-    ]);
-    if (programmed.length || today.length) return interaction.reply(renderBeforePreview(programmed, today));
+    const today = await findTodaySessionsForUser(interaction.guildId, interaction.user.id);
+    if (today.length) return interaction.reply(renderBeforePreview(today));
     return showPreview(interaction);
   },
 
