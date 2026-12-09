@@ -147,7 +147,7 @@ function renderSessionMessage(session) {
   ).length;
   const fullNotice =
     votesOpen && session.manualDispatch && manualAgents >= MANUAL_FULL_AGENTS
-      ? "\n-# La session est complète, mais tu peux quand même te déclarer disponible : si un agent n'est plus disponible, un remplaçant sera choisi parmi les agents disponibles."
+      ? '\n-# La session est complète, mais tu peux toujours te mettre disponible.'
       : '';
 
   const availableContainer = new ContainerBuilder();
