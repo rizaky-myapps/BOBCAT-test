@@ -147,7 +147,7 @@ function renderSessionMessage(session) {
   ).length;
   const fullNotice =
     votesOpen && session.manualDispatch && manualAgents >= MANUAL_FULL_AGENTS
-      ? "-# La session est complète, mais tu peux quand même te déclarer disponible : si un agent n'est plus disponible, un remplaçant sera choisi parmi les agents disponibles.\n"
+      ? "\n-# La session est complète, mais tu peux quand même te déclarer disponible : si un agent n'est plus disponible, un remplaçant sera choisi parmi les agents disponibles."
       : '';
 
   const availableContainer = new ContainerBuilder();
@@ -156,7 +156,7 @@ function renderSessionMessage(session) {
     new SectionBuilder()
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-          `## - Agent(s) disponible(s) :\n${fullNotice}${formatAvailableLines(session.available)}`,
+          `## - Agent(s) disponible(s) :\n${formatAvailableLines(session.available)}${fullNotice}`,
         ),
       )
       .setButtonAccessory(

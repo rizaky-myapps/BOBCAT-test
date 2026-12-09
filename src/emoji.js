@@ -79,22 +79,53 @@ function parseFile(file) {
   }
 }
 
+/** Émoji du serveur : <:nom:id> (ou <a:nom:id> s'il est animé). */
+const isCustomEmoji = (value) => /^<a?:\w{2,32}:\d{17,20}>$/.test(value);
+
 /**
- * Lit emoji.txt (format .env : CLE=émoji, à la racine du projet, non suivi par git).
- * Une clé absente ou vide prend la valeur par défaut de emoji.example.txt.
+ * Valeur d'une clé : « 🛡️ » (émoji normal), « <:nom:id> » (émoji du serveur) ou les deux séparés par « | »,
+ * dans n'importe quel ordre : « <:nom:id> | 🛡️ ».
+ * @returns {{ custom: string|null, plain: string|null }|null}
+ */
+function parseValue(raw) {
+  const parts = String(raw ?? '')
+    .split('|')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!parts.length) return null;
+  return { custom: parts.find(isCustomEmoji) ?? null, plain: parts.find((part) => !isCustomEmoji(part)) ?? null };
+}
+
+/**
+ * Lit emoji.txt (format .env, à la racine du projet, non suivi par git). Chaque clé peut avoir un émoji du
+ * serveur et un émoji normal : « CLE=<:nom:id> | 🛡️ ». L'émoji du serveur est utilisé partout où Discord
+ * l'affiche ; l'émoji normal là où il ne s'affiche pas (texte des listes de choix). Sans émoji normal,
+ * c'est celui de emoji.example.txt. Une clé absente ou vide prend la valeur de emoji.example.txt.
+ * @returns {Readonly<Record<string, string>> & { plain: Readonly<Record<string, string>> }}
+ *   EMOJI.CLE : émoji à afficher ; EMOJI.plain.CLE : émoji normal (jamais un émoji du serveur).
  */
 function loadEmojis() {
   const { file, example } = ensureLocalFile('emoji.txt', 'emoji.example.txt');
   const values = parseFile(file);
   const defaults = parseFile(example);
 
-  const fromDefaults = KEYS.filter((key) => !values[key]?.trim());
-  const missing = fromDefaults.filter((key) => !defaults[key]?.trim());
+  const fromDefaults = KEYS.filter((key) => !parseValue(values[key]));
+  const missing = fromDefaults.filter((key) => !parseValue(defaults[key]));
   if (missing.length) throw new Error(`Émojis manquants dans emoji.txt : ${missing.join(', ')}`);
   if (fromDefaults.length) {
     logAction('Config', `emoji.txt : valeur par défaut (emoji.example.txt) utilisée pour ${fromDefaults.join(', ')}`);
   }
-  return Object.freeze(Object.fromEntries(KEYS.map((key) => [key, (values[key]?.trim() || defaults[key]).trim()])));
+
+  const main = {};
+  const plain = {};
+  for (const key of KEYS) {
+    const local = parseValue(values[key]);
+    const fallback = parseValue(defaults[key]);
+    main[key] = local?.custom ?? local?.plain ?? fallback.custom ?? fallback.plain;
+    plain[key] = local?.plain ?? fallback.plain ?? main[key];
+  }
+  Object.defineProperty(main, 'plain', { value: Object.freeze(plain), enumerable: false });
+  return Object.freeze(main);
 }
 
 module.exports = loadEmojis();

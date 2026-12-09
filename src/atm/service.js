@@ -80,12 +80,13 @@ const memberName = (guild, userId) => {
 /**
  * Libellé d'un agent dans les listes du dispatching : pseudo suivi de ses habilitations,
  * ex : « Yvick Waler 🏍️ 🔫 », « Yvick Waler 🏍️ », « Yvick Waler 🔫 » (🏍️ U2R, 🔫 fusil à pompe, toujours en dernier).
+ * Le texte d'une liste de choix n'affiche pas les émojis du serveur : émojis normaux (EMOJI.plain).
  */
 function agentLabel(guild, userId) {
   const member = guild.members.cache.get(userId);
   const tags = [];
-  if (isBiker(member)) tags.push(EMOJI.U2R);
-  if (hasRole(member, config.roles.fusilAPompe)) tags.push(EMOJI.FUSIL_A_POMPE);
+  if (isBiker(member)) tags.push(EMOJI.plain.U2R);
+  if (hasRole(member, config.roles.fusilAPompe)) tags.push(EMOJI.plain.FUSIL_A_POMPE);
   const suffix = tags.length ? ` ${tags.join(' ')}` : '';
   return `${truncate(member?.nickname ?? member?.displayName ?? userId, 100 - suffix.length)}${suffix}`;
 }
