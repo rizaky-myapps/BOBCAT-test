@@ -24,6 +24,7 @@ const {
   isBiker,
   isCoAtm,
   isKnownPlate,
+  isManualFull,
   memberName,
   publishSession,
   resolveVehicle,
@@ -434,6 +435,11 @@ async function handleManualDriverModal(interaction, [id]) {
 async function handlePingButton(interaction, [id]) {
   const draft = await loadDraft(interaction, id);
   if (!draft) return;
+  if (isManualFull(draft)) {
+    return interaction.reply(
+      ephemeralText(`${EMOJI.INFO} Le ping des employés est retiré automatiquement : 3 agents ou plus ont été choisis à la main.`),
+    );
+  }
 
   draft.ping = !draft.ping;
   await draft.save();

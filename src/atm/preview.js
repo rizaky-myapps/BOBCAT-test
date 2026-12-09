@@ -5,6 +5,8 @@ const {
   getConfirmedSupervisorId,
   getManualAgents,
   getPingMention,
+  isManualFull,
+  shouldPing,
   needsSupervisor,
   resolveVehicle,
 } = require('./service');
@@ -52,7 +54,7 @@ function renderPreview(draft, guild, { picker } = {}) {
       radio: draft.radio,
       tenue: draft.tenue,
       vehicle: draft.vehicle ? resolveVehicle(draft.vehicle, draft.plate) : null,
-      pingMention: draft.ping ? getPingMention() : null,
+      pingMention: shouldPing(draft) ? getPingMention() : null,
       status: 'pending',
       dispatch: buildDispatch(guild, draft.userId, supervisorId, previewAgents(draft)),
     },
@@ -83,14 +85,16 @@ function renderPreview(draft, guild, { picker } = {}) {
   if (draft.manualAgents?.length && !draft.manualDriverId) {
     rows.push(row(button('mdriver', ButtonStyle.Primary, EMOJI.BOUTON_CONDUCTEUR, 'Choisir le conducteur').setDisabled(locked)));
   }
+  // 3 agents ou plus choisis à la main : ping retiré automatiquement, bouton grisé.
+  const ping = shouldPing(draft);
   rows.push(
     row(
       button(
         'ping',
-        draft.ping ? ButtonStyle.Success : ButtonStyle.Danger,
-        draft.ping ? EMOJI.BOUTON_PING_OUI : EMOJI.BOUTON_PING_NON,
-        `Ping les agents : ${draft.ping ? 'Oui' : 'Non'}`,
-      ),
+        ping ? ButtonStyle.Success : ButtonStyle.Danger,
+        ping ? EMOJI.BOUTON_PING_OUI : EMOJI.BOUTON_PING_NON,
+        `Ping les agents : ${ping ? 'Oui' : 'Non'}`,
+      ).setDisabled(isManualFull(draft)),
       button('send', ButtonStyle.Primary, EMOJI.BOUTON_POSTER, 'Poster la session').setDisabled(!isDraftComplete(draft, guild)),
     ),
   );

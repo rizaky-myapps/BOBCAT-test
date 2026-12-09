@@ -11,6 +11,7 @@ const {
   CANCELLED_ACCENT_COLOR,
   CLOSED_STATUSES,
   DISPATCH_MIN_LINES,
+  MANUAL_FULL_AGENTS,
   RADIOS,
   STATUSES,
   TENUES,
@@ -138,14 +139,24 @@ function renderSessionMessage(session) {
   const accentColor = session.status === 'cancelled' ? CANCELLED_ACCENT_COLOR : null;
 
   // --- Bloc « Agent(s) disponible(s) » + bouton « Je suis disponible » (inutilisable après le dispatching
-  //     ou une fois la session commencée) ---
+  //     par les votes ou une fois la session commencée ; toujours utilisable si la session a été dispatchée
+  //     à la main avant d'être postée, pour avoir des remplaçants) ---
+  const votesOpen = !closed && session.status !== 'in_progress' && (!session.dispatchedAt || session.manualDispatch);
+  const manualAgents = session.dispatch.filter(
+    (agent) => agent.userId !== session.creatorId && agent.userId !== session.supervisorId,
+  ).length;
+  const fullNotice =
+    votesOpen && session.manualDispatch && manualAgents >= MANUAL_FULL_AGENTS
+      ? "-# La session est complète, mais tu peux quand même te déclarer disponible : si un agent n'est plus disponible, un remplaçant sera choisi parmi les agents disponibles.\n"
+      : '';
+
   const availableContainer = new ContainerBuilder();
   if (accentColor) availableContainer.setAccentColor(accentColor);
   availableContainer.addSectionComponents(
     new SectionBuilder()
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-          `## - Agent(s) disponible(s) :\n${formatAvailableLines(session.available)}`,
+          `## - Agent(s) disponible(s) :\n${fullNotice}${formatAvailableLines(session.available)}`,
         ),
       )
       .setButtonAccessory(
@@ -153,7 +164,7 @@ function renderSessionMessage(session) {
           .setCustomId(`atm:dispo:${id}`)
           .setStyle(ButtonStyle.Success)
           .setLabel('Je suis disponible')
-          .setDisabled(closed || session.status === 'in_progress' || Boolean(session.dispatchedAt)),
+          .setDisabled(!votesOpen),
       ),
   );
 

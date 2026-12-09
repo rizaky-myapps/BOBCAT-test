@@ -108,6 +108,11 @@ const START_DEADLINE = 10 * MINUTE;
 const SESSION_CHECK_INTERVAL = MINUTE;
 /** En dessous de ce délai avant son heure de début, poster une session demande une confirmation. */
 const MIN_POST_DELAY = 10 * MINUTE;
+/**
+ * À partir de ce nombre d'agents choisis à la main (hors CO-ATM et superviseur), la session est complète :
+ * pas de ping des employés, et un petit texte invite quand même à se déclarer disponible.
+ */
+const MANUAL_FULL_AGENTS = 3;
 /** Durée approximative d'une session : un membre ne peut pas être sur deux sessions qui se chevauchent. */
 const SESSION_DURATION = 90 * MINUTE;
 /** Délai avant l'heure prévue pour vérifier le dispatching (rappel au CO-ATM ou annulation faute d'agents). */
@@ -148,6 +153,7 @@ module.exports = {
   SESSION_CHECK_INTERVAL,
   SESSION_DURATION,
   MIN_POST_DELAY,
+  MANUAL_FULL_AGENTS,
   DISPATCH_CHECK_BEFORE,
   DISPATCH_REMINDER_BEFORE,
   findLabel,

@@ -7,6 +7,7 @@ const { config } = require('../config');
 const { renderSessionMessage } = require('./message');
 const {
   MAX_PLATE_LENGTH,
+  MANUAL_FULL_AGENTS,
   MIN_DISPATCH,
   RADIOS,
   SESSION_DURATION,
@@ -99,6 +100,12 @@ function getEmployeeIds(guild, excludedIds = []) {
     .sort((a, b) => a.displayName.localeCompare(b.displayName, 'fr', { numeric: true, sensitivity: 'base' }))
     .map((member) => member.id);
 }
+
+/** 3 agents ou plus choisis à la main : session complète, le ping des employés est retiré automatiquement. */
+const isManualFull = (draft) => (draft.manualAgents?.length ?? 0) >= MANUAL_FULL_AGENTS;
+
+/** Ping des employés à la publication : choix du bouton, sauf session complète à la main. */
+const shouldPing = (draft) => Boolean(draft.ping) && !isManualFull(draft);
 
 /** Superviseur prévu pour le brouillon (uniquement si le créateur n'a pas le rôle CO ATM). */
 const getDraftSupervisorId = (guild, draft) => (needsSupervisor(guild, draft) ? draft.supervisorId : null);
@@ -332,7 +339,7 @@ function sessionDataFromDraft(guild, draft) {
     radio: draft.radio,
     vehicle: resolveVehicle(draft.vehicle, draft.plate),
     supervisorId,
-    pingMention: draft.ping ? getPingMention() : null,
+    pingMention: shouldPing(draft) ? getPingMention() : null,
     dispatch: buildDispatch(guild, draft.userId, supervisorId, agents),
     dispatchedAt: agents.length ? new Date() : null,
     manualDispatch: agents.length > 0,
@@ -398,7 +405,9 @@ module.exports = {
   getDraftSupervisorId,
   getEmployeeIds,
   getManualAgents,
+  isManualFull,
   memberName,
+  shouldPing,
   resolveVehicle,
   getPlateError,
   getPingMention,
