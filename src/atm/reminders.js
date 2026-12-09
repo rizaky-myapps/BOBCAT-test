@@ -1,10 +1,11 @@
+const { ContainerBuilder, MessageFlags, SectionBuilder, TextDisplayBuilder } = require('discord.js');
 const AtmSession = require('../models/AtmSession');
 const { CANCEL_NO_AGENTS, DISPATCH_CHECK_BEFORE, DISPATCH_REMINDER_BEFORE } = require('./constants');
 const { cancelSession } = require('./lifecycle');
 const { fetchRechercheChannel, getMinAgents, sessionLinkButton } = require('./service');
 const { fetchCoAtmChannel } = require('./supervision');
 const { toUnix } = require('../utils/date');
-const { textMessage } = require('../utils/v2');
+const { separator, textMessage } = require('../utils/v2');
 const { logAction } = require('../utils/logger');
 const EMOJI = require('../emoji');
 
@@ -140,10 +141,19 @@ async function notifyDispatchedAgents(client, session, userIds) {
     userIds.length > 1
       ? `${mentions}, vous avez été dispatchés sur la session ATM du <t:${ts}:d> à <t:${ts}:t> (<t:${ts}:R>).`
       : `${mentions}, tu as été dispatché sur la session ATM du <t:${ts}:d> à <t:${ts}:t> (<t:${ts}:R>).`;
-  const message = textMessage(['## Dispatch : session ATM', text].join('\n'), { buttons: [sessionLinkButton(session)] });
+  // Bouton-lien « Voir la session » en haut à droite du message.
+  const container = new ContainerBuilder().addSectionComponents(
+    new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(['## Dispatch : session ATM', text].join('\n')))
+      .setButtonAccessory(sessionLinkButton(session)),
+  );
   try {
     const channel = await fetchRechercheChannel(client, session);
-    const sent = await channel.send({ ...message, allowedMentions: { users: userIds } });
+    const sent = await channel.send({
+      flags: MessageFlags.IsComponentsV2,
+      components: [separator(), container, separator()],
+      allowedMentions: { users: userIds },
+    });
     logAction('Dispatch', `Agents prévenus de leur dispatch sur la session ${session._id} : ${userIds.join(', ')} (${sent.url})`);
     return sent;
   } catch (error) {

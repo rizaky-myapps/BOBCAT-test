@@ -21,8 +21,7 @@ const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 
 /**
  * Panneau de gestion (éphémère) ouvert par le bouton ⚙️ d'une session postée.
- * - En attente : 🛑 (annuler), Modifier les informations, Gestion du Dispatch, Gérer les agents à la main,
- *   Commencer la session
+ * - En attente : 🛑 (annuler), Modifier les informations, Gestion du Dispatch, Commencer la session
  * - En cours : 🛑 (terminer), Nouvelle PDS
  * @param {import('../models/AtmSession')} session
  * @param {string} [notice] Message affiché sous le résumé (retour d'une action).
@@ -65,7 +64,6 @@ async function renderSessionPanel(session, notice) {
       row(
         labelButton(`atm:pinfo:${id}`, ButtonStyle.Secondary, 'Modifier les informations'),
         labelButton(`atm:pdispatch:${id}`, ButtonStyle.Secondary, 'Gestion du Dispatch'),
-        labelButton(`atm:pmanual:${id}`, ButtonStyle.Secondary, 'Gérer les agents à la main'),
       ),
     );
     // Dispatching en plusieurs étapes : Discord ne permet pas d'enchaîner deux modals.

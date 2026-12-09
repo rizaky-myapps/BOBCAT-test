@@ -83,8 +83,8 @@ const atmSessionSchema = new Schema(
     dispatchedAt: { type: Date, default: null },
     /** Agents choisis dans le 1er modal « Dispatching », en attente du choix du conducteur. */
     pendingDispatch: [{ type: String }],
-    /** Les agents en attente ont été choisis à la main (« Gérer les agents à la main ») : pas de ping au dispatch. */
-    pendingManual: { type: Boolean, default: false },
+    /** Dispatch fait à la main dans l'aperçu de /atm, avant de poster la session : pas de ping au dispatch. */
+    manualDispatch: { type: Boolean, default: false },
     /** Remplacement en cours : agents à retirer du dispatch, avec la raison (avant le choix des remplaçants). */
     pendingReplacement: {
       type: new Schema({ agents: [replacementSchema] }, { _id: false }),

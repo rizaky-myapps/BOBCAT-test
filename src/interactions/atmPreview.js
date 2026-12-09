@@ -6,17 +6,25 @@ const { MIN_POST_DELAY, RADIOS, TENUES, VEHICLE_OTHER } = require('../atm/consta
 const { FIELDS, buildInfoModal, buildSupervisorChoiceModal, truncate } = require('../atm/modals');
 const { getPickerState, isSlotAvailable, toSlot } = require('../atm/datePicker');
 const { isDraftComplete, isRequestPending, renderPreview, renderSendConfirm } = require('../atm/preview');
+const { buildDriverModal, buildManualAgentsModal, getManualSelection } = require('../atm/sessionModals');
 const {
+  agentLabel,
+  checkManualAgents,
   checkSessionDate,
   findConflictingSessions,
   getAtmVehicles,
   getAvailableChoices,
+  getAgentSlots,
   getConfirmedSupervisorId,
+  getDraftSupervisorId,
+  getEmployeeIds,
   getPlateError,
   getUsedResources,
   isVehicleUsed,
+  isBiker,
   isCoAtm,
   isKnownPlate,
+  memberName,
   publishSession,
   resolveVehicle,
   sessionUrl,
@@ -324,6 +332,102 @@ async function handleSupervisorModal(interaction, [id]) {
 }
 
 /* ------------------------------------------------------------------ */
+/* « Gérer les agents à la main » : dispatch fait avant de poster       */
+/* ------------------------------------------------------------------ */
+
+/** Session telle qu'elle sera postée (pour vérifier les agents choisis à la main). */
+const manualContext = (draft, supervisorId) => ({
+  guildId: draft.guildId,
+  creatorId: draft.userId,
+  supervisorId,
+  scheduledAt: draft.scheduledAt,
+});
+
+/** Liste des employés (rôle employés, pas les bots), sauf le créateur et le superviseur. */
+async function handleManualButton(interaction, [id]) {
+  const draft = await loadEditableDraft(interaction, id);
+  if (!draft) return;
+  if (!draft.scheduledAt) return interaction.reply(ephemeralText(NO_DATE_MESSAGE));
+  if (!config.roles.employees) {
+    return interaction.reply(
+      ephemeralText(`${EMOJI.ERREUR} Le rôle employés n'est pas configuré (\`BOBCAT_EMPLOYEES_ROLE_ID\` dans le .env).`),
+    );
+  }
+
+  const supervisorId = getDraftSupervisorId(interaction.guild, draft);
+  const employees = getEmployeeIds(interaction.guild, [draft.userId, supervisorId].filter(Boolean));
+  if (!employees.length) return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Aucun autre membre n'a le rôle employés.`));
+  const options = employees.map((userId) => ({ label: agentLabel(interaction.guild, userId), value: userId }));
+  return interaction.showModal(buildManualAgentsModal(draft, options, draft.manualAgents ?? [], getAgentSlots({ supervisorId })));
+}
+
+/** Agents choisis à la main : vérifiés, puis choix du conducteur. Aucun agent : dispatch par les votes. */
+async function handleManualModal(interaction, [id]) {
+  const draft = await loadEditableDraft(interaction, id);
+  if (!draft) return;
+
+  const selected = getManualSelection(interaction);
+  if (!selected.length) {
+    draft.set({ manualAgents: [], manualDriverId: null, manualMotoId: null });
+    return saveAndRefresh(interaction, draft, [
+      `${EMOJI.INFO} Aucun agent choisi à la main : la session sera dispatchée à partir des votes « Je suis disponible ».`,
+    ]);
+  }
+  if (!draft.scheduledAt) return interaction.reply(ephemeralText(NO_DATE_MESSAGE));
+
+  const supervisorId = getDraftSupervisorId(interaction.guild, draft);
+  const error = await checkManualAgents(interaction.guild, manualContext(draft, supervisorId), selected);
+  if (error) return interaction.reply(ephemeralText(`${error}\nAucune modification enregistrée.`));
+
+  draft.set({ manualAgents: selected, manualDriverId: null, manualMotoId: null });
+  return saveAndRefresh(interaction, draft, [
+    `${EMOJI.AGENTS} Agents : ${selected.map((userId) => `<@${userId}>`).join(', ')}.\nClique sur « Choisir le conducteur » pour terminer le dispatch.`,
+  ]);
+}
+
+/** « Choisir le conducteur » (et l'U2R si un agent part en moto) des agents choisis à la main. */
+async function handleManualDriverButton(interaction, [id]) {
+  const draft = await loadEditableDraft(interaction, id);
+  if (!draft) return;
+  const agents = draft.manualAgents ?? [];
+  if (!agents.length) {
+    return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Choisis d'abord les agents avec « Gérer les agents à la main ».`));
+  }
+  // Le superviseur a pu changer depuis le choix des agents (places dans le véhicule).
+  const supervisorId = getDraftSupervisorId(interaction.guild, draft);
+  const error = await checkManualAgents(interaction.guild, manualContext(draft, supervisorId), agents);
+  if (error) return interaction.reply(ephemeralText(`${error}\nModifie les agents via « Gérer les agents à la main ».`));
+
+  const toOption = (userId) => ({ label: memberName(interaction.guild, userId), value: userId });
+  const bikers =
+    agents.length > getAgentSlots({ supervisorId }).vehicleSeats
+      ? agents.filter((userId) => isBiker(interaction.guild.members.cache.get(userId))).map(toOption)
+      : null;
+  return interaction.showModal(buildDriverModal(draft, agents.map(toOption), bikers, `atm:mdriversub:${draft._id}`));
+}
+
+async function handleManualDriverModal(interaction, [id]) {
+  const draft = await loadEditableDraft(interaction, id);
+  if (!draft) return;
+
+  const agents = draft.manualAgents ?? [];
+  const [driverId] = interaction.fields.getStringSelectValues(FIELDS.driver);
+  const motoId = interaction.fields.fields.has(FIELDS.moto) ? interaction.fields.getStringSelectValues(FIELDS.moto)[0] : null;
+  const needsMoto = agents.length > getAgentSlots({ supervisorId: getDraftSupervisorId(interaction.guild, draft) }).vehicleSeats;
+
+  let error = null;
+  if (!agents.includes(driverId)) error = `${EMOJI.ERREUR} Choisis à nouveau les agents avec « Gérer les agents à la main ».`;
+  else if (needsMoto) {
+    if (!motoId || !agents.includes(motoId) || !isBiker(interaction.guild.members.cache.get(motoId))) error = `${EMOJI.ERREUR} Sélectionne un U2R.`;
+    else if (motoId === driverId) error = `${EMOJI.ERREUR} Le conducteur ne peut pas être l'U2R.`;
+  }
+  if (error) return interaction.reply(ephemeralText(error));
+
+  draft.set({ manualDriverId: driverId, manualMotoId: needsMoto ? motoId : null });
+  return saveAndRefresh(interaction, draft);
+}
+
+/* ------------------------------------------------------------------ */
 /* Bouton « Ping les agents : Oui / Non »                              */
 /* ------------------------------------------------------------------ */
 
@@ -383,6 +487,21 @@ async function sendSession(interaction, id, confirmed) {
     }
   }
 
+  // Agents choisis à la main : revérifiés (la date, le superviseur ou les autres sessions ont pu changer).
+  if (draft.manualAgents?.length) {
+    const supervisorId = getConfirmedSupervisorId(draft);
+    let manualError = await checkManualAgents(interaction.guild, manualContext(draft, supervisorId), draft.manualAgents);
+    const needsMoto = draft.manualAgents.length > getAgentSlots({ supervisorId }).vehicleSeats;
+    if (!manualError && (!draft.manualDriverId || (needsMoto && !draft.manualMotoId))) {
+      manualError = `${EMOJI.ERREUR} Choisis le conducteur${needsMoto ? " et l'U2R" : ''} des agents choisis à la main.`;
+    }
+    if (manualError) {
+      return interaction.reply(
+        ephemeralText(`${manualError}\nModifie les agents via « Gérer les agents à la main » avant de poster la session.`),
+      );
+    }
+  }
+
   // Moins de 10 minutes avant son début : confirmation demandée.
   if (!confirmed && draft.scheduledAt.getTime() - Date.now() < MIN_POST_DELAY) {
     return interaction.update(renderSendConfirm(draft));
@@ -422,6 +541,10 @@ module.exports = {
   handlePickBack,
   handleSupervisorButton,
   handleSupervisorModal,
+  handleManualButton,
+  handleManualModal,
+  handleManualDriverButton,
+  handleManualDriverModal,
   handlePingButton,
   handleSendButton,
   handleSendConfirm,

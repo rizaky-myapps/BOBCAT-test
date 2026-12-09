@@ -5,7 +5,6 @@ const {
   StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
-  UserSelectMenuBuilder,
 } = require('discord.js');
 const { CANCEL_REASONS, MAX_MALLETTES, TENUES, VEHICLE_OTHER } = require('./constants');
 const { FIELDS, selectLabel, truncate, vehicleOtherInput } = require('./modals');
@@ -65,37 +64,55 @@ function buildDispatchModal(session, options, slots) {
     );
 }
 
+/** Listes des agents à la main (25 par liste, 5 listes au maximum). */
+const MANUAL_FIELDS = Array.from({ length: 5 }, (_, i) => `${FIELDS.manualAgents}_${i + 1}`);
+
 /**
- * Modal « Gérer les agents à la main » : membres du serveur, qu'ils aient voté ou non.
- * Les agents déjà dispatchés sont pré-sélectionnés ; la sélection remplace les agents du dispatch.
- * @param {string[]} currentIds Agents déjà dispatchés.
+ * Modal « Gérer les agents à la main » de l'aperçu /atm : membres ayant le rôle employés (pas les bots),
+ * qu'ils aient voté ou non. Laisser vide : la session sera dispatchée à partir des votes.
+ * @param {{ label: string, value: string }[]} employees
+ * @param {string[]} selectedIds Agents déjà choisis.
  * @param {{ vehicleSeats: number, maxAgents: number }} slots
  */
-function buildManualDispatchModal(session, currentIds, slots) {
-  const description = `Qu'ils aient voté ou non. Entre 1 et ${slots.maxAgents} : ${slots.vehicleSeats} dans le véhicule, le ${slots.maxAgents}e en U2R.`;
-  const select = new UserSelectMenuBuilder()
-    .setCustomId(FIELDS.manualAgents)
-    .setPlaceholder('Sélectionne les agents')
-    .setRequired(true)
-    .setMinValues(1)
-    .setMaxValues(slots.maxAgents);
-  if (currentIds.length) select.setDefaultUsers(...currentIds.slice(0, slots.maxAgents));
-  return new ModalBuilder()
-    .setCustomId(`atm:pmanualsub:${session._id}`)
-    .setTitle('Agents à la main')
-    .addLabelComponents(
-      new LabelBuilder().setLabel('Agents sur la session').setDescription(truncate(description, 100)).setUserSelectMenuComponent(select),
-    );
+function buildManualAgentsModal(draft, employees, selectedIds, slots) {
+  const chunks = [];
+  for (let i = 0; i < Math.min(employees.length, 25 * MANUAL_FIELDS.length); i += 25) chunks.push(employees.slice(i, i + 25));
+  const modal = new ModalBuilder().setCustomId(`atm:manualsub:${draft._id}`).setTitle('Agents à la main');
+  chunks.forEach((chunk, i) => {
+    const label = new LabelBuilder()
+      .setLabel(chunks.length > 1 ? `Agents (${i + 1}/${chunks.length})` : 'Agents')
+      .setStringSelectMenuComponent(
+        new StringSelectMenuBuilder()
+          .setCustomId(MANUAL_FIELDS[i])
+          .setPlaceholder('Sélectionne les agents')
+          .setRequired(false)
+          .setMinValues(0)
+          .setMaxValues(Math.min(chunk.length, slots.maxAgents))
+          .addOptions(chunk.map((option) => ({ ...option, default: selectedIds.includes(option.value) }))),
+      );
+    if (i === 0) {
+      label.setDescription(
+        truncate(`Jusqu'à ${slots.maxAgents} : ${slots.vehicleSeats} dans le véhicule, le ${slots.maxAgents}e en U2R. Vide = dispatch par les votes.`, 100),
+      );
+    }
+    modal.addLabelComponents(label);
+  });
+  return modal;
 }
+
+/** Agents choisis dans le modal « Gérer les agents à la main ». */
+const getManualSelection = (interaction) => [
+  ...new Set(MANUAL_FIELDS.flatMap((id) => interaction.fields.fields.get(id)?.values ?? [])),
+];
 
 /**
  * Modal « Dispatching » (2/2) : conducteur, et U2R si un agent part en moto.
  * @param {{ label: string, value: string }[]} agents Agents sélectionnés.
  * @param {{ label: string, value: string }[] | null} bikers Agents pouvant être en moto (null : pas de moto).
  */
-function buildDriverModal(session, agents, bikers) {
+function buildDriverModal(session, agents, bikers, customId = `atm:pdriversub:${session._id}`) {
   const modal = new ModalBuilder()
-    .setCustomId(`atm:pdriversub:${session._id}`)
+    .setCustomId(customId)
     .setTitle('Rôles des agents')
     .addLabelComponents(
       selectLabel('Sélectionne le conducteur dans cette liste', FIELDS.driver, agents, 'Conducteur'),
@@ -221,7 +238,8 @@ module.exports = {
   buildCancelModal,
   buildDispatchModal,
   buildDriverModal,
-  buildManualDispatchModal,
+  buildManualAgentsModal,
+  getManualSelection,
   buildReplaceModal,
   buildReplacePickModal,
   buildSessionInfoModal,

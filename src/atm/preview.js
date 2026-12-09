@@ -3,6 +3,7 @@ const { buildMainContainer } = require('./message');
 const {
   buildDispatch,
   getConfirmedSupervisorId,
+  getManualAgents,
   getPingMention,
   needsSupervisor,
   resolveVehicle,
@@ -18,13 +19,19 @@ const isRequestPending = (draft) => draft.supervisorRequest?.status === 'pending
 /**
  * Toutes les informations nécessaires à l'envoi sont-elles renseignées ?
  * Si le créateur n'a pas le rôle CO ATM, le superviseur doit avoir validé sa présence.
+ * Agents choisis à la main : le conducteur doit être choisi.
  */
 function isDraftComplete(draft, guild) {
   const infoComplete = Boolean(
     draft.scheduledAt && draft.tenue && draft.radio && resolveVehicle(draft.vehicle, draft.plate),
   );
-  return infoComplete && (!needsSupervisor(guild, draft) || Boolean(getConfirmedSupervisorId(draft)));
+  const manualComplete = !draft.manualAgents?.length || Boolean(draft.manualDriverId);
+  return infoComplete && manualComplete && (!needsSupervisor(guild, draft) || Boolean(getConfirmedSupervisorId(draft)));
 }
+
+/** Agents choisis à la main, affichés dans l'aperçu (avec leur rôle une fois le conducteur choisi). */
+const previewAgents = (draft) =>
+  draft.manualDriverId ? getManualAgents(draft) : (draft.manualAgents ?? []).map((userId) => ({ userId }));
 
 /**
  * Aperçu (éphémère) du message qui sera envoyé par /atm.
@@ -47,7 +54,7 @@ function renderPreview(draft, guild, { picker } = {}) {
       vehicle: draft.vehicle ? resolveVehicle(draft.vehicle, draft.plate) : null,
       pingMention: draft.ping ? getPingMention() : null,
       status: 'pending',
-      dispatch: buildDispatch(guild, draft.userId, supervisorId),
+      dispatch: buildDispatch(guild, draft.userId, supervisorId, previewAgents(draft)),
     },
     { manageCustomId: 'atm:manage:preview', manageDisabled: true },
   );
@@ -70,6 +77,11 @@ function renderPreview(draft, guild, { picker } = {}) {
     rows.push(
       row(button('sup', ButtonStyle.Secondary, EMOJI.BOUTON_SUPERVISEUR, 'Sélectionner un superviseur').setDisabled(locked || accepted || noDate)),
     );
+  }
+  // Dispatch à la main (avant de poster), puis choix du conducteur : Discord ne permet pas d'enchaîner deux modals.
+  rows.push(row(button('manual', ButtonStyle.Secondary, EMOJI.BOUTON_AGENTS_A_LA_MAIN, 'Gérer les agents à la main').setDisabled(locked || noDate)));
+  if (draft.manualAgents?.length && !draft.manualDriverId) {
+    rows.push(row(button('mdriver', ButtonStyle.Primary, EMOJI.BOUTON_CONDUCTEUR, 'Choisir le conducteur').setDisabled(locked)));
   }
   rows.push(
     row(

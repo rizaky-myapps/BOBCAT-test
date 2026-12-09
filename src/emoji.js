@@ -23,6 +23,7 @@ const KEYS = [
   'BOUTON_SUPERVISEUR',
   'BOUTON_PING_OUI',
   'BOUTON_PING_NON',
+  'BOUTON_AGENTS_A_LA_MAIN',
   'BOUTON_POSTER',
   'BOUTON_NOUVELLE_SESSION',
   // Boutons de la supervision

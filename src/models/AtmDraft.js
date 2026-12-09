@@ -35,6 +35,10 @@ const atmDraftSchema = new Schema({
   supervisorRequest: { type: supervisorRequestSchema, default: null },
   /** Ping des agents à l'envoi (bouton OUI/NON). */
   ping: { type: Boolean, default: true },
+  /** Agents choisis à la main avant de poster (« Gérer les agents à la main ») ; vide : dispatch par les votes. */
+  manualAgents: [{ type: String }],
+  manualDriverId: { type: String, default: null },
+  manualMotoId: { type: String, default: null },
 
   createdAt: { type: Date, default: Date.now },
 });

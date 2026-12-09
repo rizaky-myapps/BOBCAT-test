@@ -21,16 +21,15 @@ const {
   buildCancelModal,
   buildDispatchModal,
   buildDriverModal,
-  buildManualDispatchModal,
   buildPdsModal,
   buildReplaceModal,
   buildReplacePickModal,
   buildSessionInfoModal,
 } = require('../atm/sessionModals');
 const {
+  agentLabel,
   buildDispatch,
   canManageSession,
-  findConflictingSessions,
   findSession,
   getAgentSlots,
   getDispatchedAgents,
@@ -43,8 +42,8 @@ const {
   isBiker,
   isKnownPlate,
   isVehicleUsed,
+  memberName,
   resolveVehicle,
-  sessionUrl,
   syncSessionMessage,
   unknownPlateMessage,
 } = require('../atm/service');
@@ -81,24 +80,6 @@ async function loadManageable(interaction, id, status) {
   return null;
 }
 
-/** Nom affiché d'un membre (surnom sur le serveur). */
-const memberName = (guild, userId) => {
-  const member = guild.members.cache.get(userId);
-  return truncate(member?.nickname ?? member?.displayName ?? userId, 100);
-};
-
-/**
- * Libellé d'un agent dans les listes du dispatching : pseudo suivi de ses habilitations,
- * ex : « Yvick Waler 🏍️ 🔫 », « Yvick Waler 🏍️ », « Yvick Waler 🔫 » (🏍️ U2R, 🔫 fusil à pompe, toujours en dernier).
- */
-function agentLabel(guild, userId) {
-  const member = guild.members.cache.get(userId);
-  const tags = [];
-  if (isBiker(member)) tags.push(EMOJI.U2R);
-  if (hasRole(member, config.roles.fusilAPompe)) tags.push(EMOJI.FUSIL_A_POMPE);
-  const suffix = tags.length ? ` ${tags.join(' ')}` : '';
-  return `${truncate(member?.nickname ?? member?.displayName ?? userId, 100 - suffix.length)}${suffix}`;
-}
 
 /* ------------------------------------------------------------------ */
 /* Annuler (panneau ⚙️ ou question du salon CO-ATM)                    */
@@ -212,16 +193,10 @@ function checkAgentGroup(guild, session, group, { allowEmpty = false } = {}) {
   return null;
 }
 
-/**
- * Passe à l'étape du conducteur, ou termine directement le dispatching s'il n'y a plus d'agent.
- * `manual` : agents choisis à la main (« Gérer les agents à la main »), pas de ping au dispatch.
- */
-async function continueWithGroup(interaction, session, group, intro, { manual = false } = {}) {
-  if (!group.length) return finalizeDispatch(interaction, session, [], { manual });
-  const set = { pendingDispatch: group, pendingManual: manual };
-  // À la main, la sélection remplace tout le dispatch : un remplacement en cours est abandonné.
-  if (manual) set.pendingReplacement = null;
-  const updated = await AtmSession.findByIdAndUpdate(session._id, { $set: set }, AFTER);
+/** Passe à l'étape du conducteur, ou termine directement le dispatching s'il n'y a plus d'agent. */
+async function continueWithGroup(interaction, session, group, intro) {
+  if (!group.length) return finalizeDispatch(interaction, session, []);
+  const updated = await AtmSession.findByIdAndUpdate(session._id, { $set: { pendingDispatch: group } }, AFTER);
   return interaction.update(
     await renderSessionPanel(
       updated,
@@ -233,12 +208,12 @@ async function continueWithGroup(interaction, session, group, intro, { manual = 
 /**
  * Enregistre le dispatch final. Les agents remplacés sont retirés de la session (dispatch et disponibles)
  * et la raison de leur remplacement est conservée.
- * Les agents qui viennent d'être dispatchés sont prévenus dans le salon RECHERCHE ATM, sauf s'ils ont été
- * choisis à la main (`manual`).
+ * Les agents qui viennent d'être dispatchés sont prévenus dans le salon RECHERCHE ATM, sauf sur une session
+ * dispatchée à la main avant d'être postée.
  */
-async function finalizeDispatch(interaction, session, agents, { manual = false } = {}) {
+async function finalizeDispatch(interaction, session, agents) {
   const previousIds = getDispatchedAgents(session).map((agent) => agent.userId);
-  const replaced = manual ? [] : (session.pendingReplacement?.agents ?? []);
+  const replaced = session.pendingReplacement?.agents ?? [];
   const replacedIds = replaced.map((agent) => agent.userId);
   const dispatch = buildDispatch(interaction.guild, session.creatorId, session.supervisorId, agents);
 
@@ -247,7 +222,6 @@ async function finalizeDispatch(interaction, session, agents, { manual = false }
       dispatch,
       dispatchedAt: session.dispatchedAt ?? new Date(),
       pendingDispatch: [],
-      pendingManual: false,
       pendingReplacement: null,
       available: session.available.filter((userId) => !replacedIds.includes(userId)),
     },
@@ -263,7 +237,7 @@ async function finalizeDispatch(interaction, session, agents, { manual = false }
   if (!updated) return interaction.update(await renderSessionPanel(session, STATUS_ERRORS.pending));
   logAction(
     'Session',
-    `Dispatch de la session ${session._id} mis à jour${manual ? ' à la main' : ''} par ${who(interaction)} : ${dispatch.map((agent) => agent.userId).join(', ')}${
+    `Dispatch de la session ${session._id} mis à jour par ${who(interaction)} : ${dispatch.map((agent) => agent.userId).join(', ')}${
       replaced.length ? ` — remplacés : ${replaced.map((agent) => `${agent.userId} (${agent.reason})`).join(', ')}` : ''
     }`,
   );
@@ -274,10 +248,7 @@ async function finalizeDispatch(interaction, session, agents, { manual = false }
     notice.push(...replaced.map((agent) => `${EMOJI.REMPLACEMENT} <@${agent.userId}> retiré de la session : ${agent.reason}`));
   }
   const newIds = agents.map((agent) => agent.userId).filter((userId) => !previousIds.includes(userId));
-  if (manual) {
-    const removedIds = previousIds.filter((userId) => !agents.some((agent) => agent.userId === userId));
-    notice.push(...removedIds.map((userId) => `${EMOJI.REMPLACEMENT} <@${userId}> retiré du dispatch.`));
-  } else {
+  if (!updated.manualDispatch) {
     // Ping des nouveaux agents dispatchés dans le salon RECHERCHE ATM (avec le lien vers la session).
     const sent = await notifyDispatchedAgents(interaction.client, updated, newIds);
     if (sent) notice.push(`${EMOJI.ENVOI} ${newIds.map((userId) => `<@${userId}>`).join(', ')} prévenu(s) dans <#${sent.channelId}>.`);
@@ -323,7 +294,7 @@ async function handleReplaceModal(interaction, [id]) {
 
   const updated = await AtmSession.findByIdAndUpdate(
     session._id,
-    { $set: { pendingReplacement: { agents: toReplace }, pendingDispatch: [], pendingManual: false } },
+    { $set: { pendingReplacement: { agents: toReplace }, pendingDispatch: [] } },
     AFTER,
   );
   const lines = toReplace.map((agent) => `${EMOJI.REMPLACEMENT} <@${agent.userId}> : ${agent.reason}`);
@@ -428,53 +399,7 @@ async function handleDriverModal(interaction, [id]) {
     driver: userId === driverId,
     moto: userId === motoId,
   }));
-  return finalizeDispatch(interaction, session, agents, { manual: session.pendingManual });
-}
-
-/* ------------------------------------------------------------------ */
-/* Gérer les agents à la main (qu'ils aient voté ou non)               */
-/* ------------------------------------------------------------------ */
-
-async function handleManualButton(interaction, [id]) {
-  const session = await loadManageable(interaction, id, 'pending');
-  if (!session) return;
-  const current = getDispatchedAgents(session).map((agent) => agent.userId);
-  return interaction.showModal(buildManualDispatchModal(session, current, getAgentSlots(session)));
-}
-
-/**
- * Vérifie les agents choisis à la main : membres du serveur ayant le rôle employés (s'il est configuré),
- * ni le CO-ATM ni le superviseur de la session, et pas sur une autre session au même moment.
- * @returns {Promise<string|null>} Les erreurs (une par ligne), ou null.
- */
-async function checkManualAgents(guild, session, userIds) {
-  const errors = [];
-  for (const userId of userIds) {
-    const member = guild.members.cache.get(userId) ?? (await guild.members.fetch(userId).catch(() => null));
-    if (!member) errors.push(`${EMOJI.ERREUR} <@${userId}> n'est pas sur le serveur.`);
-    else if (member.user?.bot) errors.push(`${EMOJI.ERREUR} <@${userId}> est un bot.`);
-    else if (userId === session.creatorId) errors.push(`${EMOJI.ERREUR} <@${userId}> est le CO-ATM de la session : il est déjà sur le dispatch.`);
-    else if (userId === session.supervisorId) errors.push(`${EMOJI.ERREUR} <@${userId}> est le superviseur de la session : il est déjà sur le dispatch.`);
-    else if (config.roles.employees && !hasRole(member, config.roles.employees)) {
-      errors.push(`${EMOJI.ERREUR} <@${userId}> n'a pas le rôle employés.`);
-    } else {
-      const [conflict] = await findConflictingSessions(session.guildId, userId, session.scheduledAt, session._id);
-      if (conflict) errors.push(`${EMOJI.ERREUR} <@${userId}> est déjà sur une session à ce moment-là : ${sessionUrl(conflict)}`);
-    }
-  }
-  return errors.length ? errors.join('\n') : null;
-}
-
-/** Agents choisis à la main : ils remplacent les agents du dispatch, puis choix du conducteur. */
-async function handleManualModal(interaction, [id]) {
-  const session = await loadManageable(interaction, id, 'pending');
-  if (!session) return;
-
-  const selected = [...new Set(interaction.fields.fields.get(FIELDS.manualAgents)?.values ?? [])];
-  const error =
-    (await checkManualAgents(interaction.guild, session, selected)) ?? checkAgentGroup(interaction.guild, session, selected);
-  if (error) return interaction.update(await renderSessionPanel(session, `${error}\nAucune modification enregistrée.`));
-  return continueWithGroup(interaction, session, selected, '', { manual: true });
+  return finalizeDispatch(interaction, session, agents);
 }
 
 /* ------------------------------------------------------------------ */
@@ -642,8 +567,6 @@ module.exports = {
   handleReplacePickModal,
   handleDriverButton,
   handleDriverModal,
-  handleManualButton,
-  handleManualModal,
   handleInfoButton,
   handleInfoModal,
   handleStartButton,

@@ -68,6 +68,77 @@ function getConfirmedSupervisorId(draft) {
 /** Le membre a-t-il le rôle Unité 2 roues ? (seul un tel agent peut être en moto) */
 const isBiker = (member) => hasRole(member, config.roles.unite2Roues);
 
+const truncate = (value, max) => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
+
+/** Nom affiché d'un membre (surnom sur le serveur). */
+const memberName = (guild, userId) => {
+  const member = guild.members.cache.get(userId);
+  return truncate(member?.nickname ?? member?.displayName ?? userId, 100);
+};
+
+/**
+ * Libellé d'un agent dans les listes du dispatching : pseudo suivi de ses habilitations,
+ * ex : « Yvick Waler 🏍️ 🔫 », « Yvick Waler 🏍️ », « Yvick Waler 🔫 » (🏍️ U2R, 🔫 fusil à pompe, toujours en dernier).
+ */
+function agentLabel(guild, userId) {
+  const member = guild.members.cache.get(userId);
+  const tags = [];
+  if (isBiker(member)) tags.push(EMOJI.U2R);
+  if (hasRole(member, config.roles.fusilAPompe)) tags.push(EMOJI.FUSIL_A_POMPE);
+  const suffix = tags.length ? ` ${tags.join(' ')}` : '';
+  return `${truncate(member?.nickname ?? member?.displayName ?? userId, 100 - suffix.length)}${suffix}`;
+}
+
+/** Membre pouvant être dispatché à la main : rôle employés (BOBCAT_EMPLOYEES_ROLE_ID), pas un bot. */
+const isEmployee = (member) => Boolean(member) && !member.user?.bot && hasRole(member, config.roles.employees);
+
+/** Employés pouvant être dispatchés à la main (sauf `excludedIds`), triés par pseudo. */
+function getEmployeeIds(guild, excludedIds = []) {
+  return [...guild.members.cache.values()]
+    .filter((member) => isEmployee(member) && !excludedIds.includes(member.id))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName, 'fr', { numeric: true, sensitivity: 'base' }))
+    .map((member) => member.id);
+}
+
+/** Superviseur prévu pour le brouillon (uniquement si le créateur n'a pas le rôle CO ATM). */
+const getDraftSupervisorId = (guild, draft) => (needsSupervisor(guild, draft) ? draft.supervisorId : null);
+
+/**
+ * Agents choisis à la main dans l'aperçu, avec leur rôle (conducteur, U2R en dernier).
+ * Vide tant que le conducteur n'est pas choisi : la session sera alors dispatchée à partir des votes.
+ */
+function getManualAgents(draft) {
+  if (!draft.manualAgents?.length || !draft.manualDriverId) return [];
+  const ids = [...draft.manualAgents.filter((userId) => userId !== draft.manualMotoId), ...(draft.manualMotoId ? [draft.manualMotoId] : [])];
+  return ids.map((userId) => ({ userId, driver: userId === draft.manualDriverId, moto: userId === draft.manualMotoId }));
+}
+
+/**
+ * Vérifie les agents choisis à la main pour une session : employés (pas de bot), ni le CO-ATM ni le
+ * superviseur, pas sur une autre session au même moment, nombre d'agents et règle de l'U2R.
+ * @param {{ guildId: string, creatorId: string, supervisorId: string|null, scheduledAt: Date }} session
+ * @returns {Promise<string|null>} Les erreurs (une par ligne), ou null.
+ */
+async function checkManualAgents(guild, session, userIds) {
+  const errors = [];
+  for (const userId of userIds) {
+    const member = guild.members.cache.get(userId);
+    if (userId === session.creatorId) errors.push(`${EMOJI.ERREUR} <@${userId}> est le CO-ATM de la session : il est déjà sur le dispatch.`);
+    else if (userId === session.supervisorId) errors.push(`${EMOJI.ERREUR} <@${userId}> est le superviseur de la session : il est déjà sur le dispatch.`);
+    else if (!isEmployee(member)) errors.push(`${EMOJI.ERREUR} <@${userId}> n'a pas le rôle employés.`);
+    else {
+      const [conflict] = await findConflictingSessions(session.guildId, userId, session.scheduledAt);
+      if (conflict) errors.push(`${EMOJI.ERREUR} <@${userId}> est déjà sur une session à ce moment-là : ${sessionUrl(conflict)}`);
+    }
+  }
+  const { vehicleSeats, maxAgents } = getAgentSlots(session);
+  if (userIds.length > maxAgents) errors.push(`${EMOJI.ERREUR} Sélectionne ${maxAgents} agents au maximum.`);
+  else if (userIds.length > vehicleSeats && !userIds.some((userId) => isBiker(guild.members.cache.get(userId)))) {
+    errors.push(`${EMOJI.ERREUR} Le ${maxAgents}e agent part en U2R : au moins un des agents doit être U2R.`);
+  }
+  return errors.length ? errors.join('\n') : null;
+}
+
 /**
  * Agents sur dispatch : n°1 le CO-ATM (créateur), n°2 le superviseur s'il y en a un, puis les agents
  * choisis via « Dispatching ».
@@ -250,6 +321,8 @@ async function fetchAtmChannel(client) {
 /** Données d'une session à partir du brouillon de l'aperçu. */
 function sessionDataFromDraft(guild, draft) {
   const supervisorId = getConfirmedSupervisorId(draft);
+  // Dispatch fait à la main avant de poster : la session est postée déjà dispatchée.
+  const agents = getManualAgents(draft);
   return {
     guildId: guild.id,
     channelId: config.channels.sessionAtm,
@@ -260,7 +333,9 @@ function sessionDataFromDraft(guild, draft) {
     vehicle: resolveVehicle(draft.vehicle, draft.plate),
     supervisorId,
     pingMention: draft.ping ? getPingMention() : null,
-    dispatch: buildDispatch(guild, draft.userId, supervisorId),
+    dispatch: buildDispatch(guild, draft.userId, supervisorId, agents),
+    dispatchedAt: agents.length ? new Date() : null,
+    manualDispatch: agents.length > 0,
   };
 }
 
@@ -318,6 +393,12 @@ async function syncSessionMessage(client, session) {
 }
 
 module.exports = {
+  agentLabel,
+  checkManualAgents,
+  getDraftSupervisorId,
+  getEmployeeIds,
+  getManualAgents,
+  memberName,
   resolveVehicle,
   getPlateError,
   getPingMention,
