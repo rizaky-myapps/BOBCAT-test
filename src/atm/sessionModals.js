@@ -110,69 +110,85 @@ const getManualSelection = (interaction) => [
  * @param {{ label: string, value: string }[]} agents Agents sélectionnés.
  * @param {{ label: string, value: string }[] | null} bikers Agents pouvant être en moto (null : pas de moto).
  */
-function buildDriverModal(session, agents, bikers, customId = `atm:pdriversub:${session._id}`) {
+function buildDriverModal(session, agents, bikers, customId = `atm:pdriversub:${session._id}`, selected = {}) {
   const modal = new ModalBuilder()
     .setCustomId(customId)
     .setTitle('Rôles des agents')
     .addLabelComponents(
-      selectLabel('Sélectionne le conducteur dans cette liste', FIELDS.driver, agents, 'Conducteur'),
+      selectLabel('Sélectionne le conducteur dans cette liste', FIELDS.driver, agents, 'Conducteur', selected.driverId),
     );
   if (bikers) {
-    modal.addLabelComponents(selectLabel("Sélectionne l'U2R dans cette liste", FIELDS.moto, bikers, 'U2R'));
+    modal.addLabelComponents(selectLabel("Sélectionne l'U2R dans cette liste", FIELDS.moto, bikers, 'U2R', selected.motoId));
   }
   return modal;
 }
 
-/**
- * Modal « Dispatching » quand des agents sont déjà dispatchés : une raison par agent à remplacer
- * (champ laissé vide = l'agent est gardé).
- * @param {{ userId: string, name: string }[]} agents Agents dispatchés (hors CO-ATM et superviseur).
- */
-function buildReplaceModal(session, agents) {
-  return new ModalBuilder()
-    .setCustomId(`atm:preplacesub:${session._id}`)
-    .setTitle('Remplacer des agents')
-    .addLabelComponents(
-      agents.map((agent) =>
-        new LabelBuilder()
-          .setLabel(truncate(`Remplacer ${agent.name}`, 45))
-          .setDescription('Raison du remplacement. Laisse vide pour garder cet agent.')
-          .setTextInputComponent(
-            new TextInputBuilder()
-              .setCustomId(`${FIELDS.replacePrefix}${agent.userId}`)
-              .setStyle(TextInputStyle.Short)
-              .setPlaceholder('Ex : plus disponible')
-              .setMaxLength(200)
-              .setRequired(false),
-          ),
-      ),
-    );
-}
+/** Champs des modals de gestion des agents (panneau ⚙️). */
+const AGENT_FIELDS = {
+  agent: 'agent',
+  reason: 'raison_agent',
+  vote: 'agent_vote',
+  employees: ['agent_employe_1', 'agent_employe_2', 'agent_employe_3'],
+};
 
 /**
- * Modal « Choisir les remplaçants » : agents ayant voté, pas encore sur le dispatch.
- * @param {{ label: string, value: string }[]} options
- * @param {number} max Nombre maximum d'agents à ajouter.
+ * Modal de gestion d'un agent du panneau ⚙️ (Remplacer / Retirer / Ajouter un agent) :
+ * - `agents` : liste de l'agent concerné (à remplacer ou à retirer) ;
+ * - `reason` : champ « Raison » ;
+ * - `voters` / `employees` : la personne à mettre sur le dispatch, parmi ceux qui ont voté puis parmi les
+ *   employés (une seule personne au total). Un modal a 5 champs au maximum : les employés au-delà sont omis.
+ * @param {{ customId: string, title: string, agentsLabel?: string, agents?: object[], reason?: boolean,
+ *   pickLabel?: string, voters?: object[], employees?: object[] }} params
  */
-function buildReplacePickModal(session, options, max) {
-  return new ModalBuilder()
-    .setCustomId(`atm:preplacepicksub:${session._id}`)
-    .setTitle('Choisir les remplaçants')
-    .addLabelComponents(
+function buildAgentModal({ customId, title, agentsLabel, agents, reason = false, pickLabel = 'Agent', voters = [], employees = [] }) {
+  const modal = new ModalBuilder().setCustomId(customId).setTitle(title);
+  const labels = [];
+  if (agents) labels.push(selectLabel(agentsLabel, AGENT_FIELDS.agent, agents, "Sélectionne l'agent"));
+  if (reason) {
+    labels.push(
       new LabelBuilder()
-        .setLabel('Remplaçants')
-        .setDescription(truncate(`Jusqu'à ${max} agent(s) ayant voté « Je suis disponible ». Peut rester vide.`, 100))
-        .setStringSelectMenuComponent(
-          new StringSelectMenuBuilder()
-            .setCustomId(FIELDS.replacements)
-            .setPlaceholder('Sélectionne les remplaçants')
-            .setRequired(false)
-            .setMinValues(0)
-            .setMaxValues(Math.min(max, options.length))
-            .addOptions(options),
+        .setLabel('Raison')
+        .setTextInputComponent(
+          new TextInputBuilder()
+            .setCustomId(AGENT_FIELDS.reason)
+            .setStyle(TextInputStyle.Short)
+            .setPlaceholder('Ex : plus disponible')
+            .setMaxLength(200)
+            .setRequired(true),
         ),
     );
+  }
+
+  const pickSelect = (customId, options) =>
+    new StringSelectMenuBuilder()
+      .setCustomId(customId)
+      .setPlaceholder('Sélectionne une personne')
+      .setRequired(false)
+      .setMinValues(0)
+      .setMaxValues(1)
+      .addOptions(options);
+  const picks = [];
+  if (voters.length) {
+    picks.push(new LabelBuilder().setLabel(`${pickLabel} parmi les votes`).setStringSelectMenuComponent(pickSelect(AGENT_FIELDS.vote, voters.slice(0, 25))));
+  }
+  const chunks = [];
+  for (let i = 0; i < employees.length && chunks.length < AGENT_FIELDS.employees.length; i += 25) chunks.push(employees.slice(i, i + 25));
+  const room = 5 - labels.length - picks.length;
+  chunks.slice(0, room).forEach((chunk, i, list) => {
+    picks.push(
+      new LabelBuilder()
+        .setLabel(list.length > 1 ? `${pickLabel} parmi les employés (${i + 1}/${list.length})` : `${pickLabel} parmi les employés`)
+        .setStringSelectMenuComponent(pickSelect(AGENT_FIELDS.employees[i], chunk)),
+    );
+  });
+  if (picks.length > 1) picks[0].setDescription('Choisis une seule personne, dans une des listes.');
+  return modal.addLabelComponents(...labels, ...picks);
 }
+
+/** Personne(s) choisie(s) dans les listes « parmi les votes » / « parmi les employés ». */
+const getPickedAgents = (interaction) => [
+  ...new Set([AGENT_FIELDS.vote, ...AGENT_FIELDS.employees].flatMap((id) => interaction.fields.fields.get(id)?.values ?? [])),
+];
 
 /**
  * Modal « Modifier les informations » du panneau ⚙️ : radio, véhicule et tenue.
@@ -240,8 +256,9 @@ module.exports = {
   buildDriverModal,
   buildManualAgentsModal,
   getManualSelection,
-  buildReplaceModal,
-  buildReplacePickModal,
+  AGENT_FIELDS,
+  buildAgentModal,
+  getPickedAgents,
   buildSessionInfoModal,
   buildPdsModal,
   buildPdsEditModal,

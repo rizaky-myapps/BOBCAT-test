@@ -9,7 +9,7 @@ const {
 } = require('discord.js');
 const PdsAtm = require('../models/PdsAtm');
 const { config } = require('../config');
-const { STATUSES, findLabel } = require('./constants');
+const { STATUSES, VEHICLE_CAPACITY, findLabel } = require('./constants');
 const { dayKey, toUnix } = require('../utils/date');
 const { separator } = require('../utils/v2');
 const EMOJI = require('../emoji');
@@ -21,8 +21,9 @@ const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 
 /**
  * Panneau de gestion (éphémère) ouvert par le bouton ⚙️ d'une session postée.
- * - En attente : 🛑 (annuler), Modifier les informations, Gestion du Dispatch, Commencer la session
- * - En cours : 🛑 (terminer), Nouvelle PDS
+ * - En attente : 🛑 (annuler), Modifier les informations, Gestion du Dispatch (avant le dispatching),
+ *   Remplacer / Retirer / Ajouter un agent et Conducteur / U2R (après le dispatching), Commencer la session
+ * - En cours : 🛑 (terminer), Nouvelle PDS, Voir les PDS de la session
  * @param {import('../models/AtmSession')} session
  * @param {string} [notice] Message affiché sous le résumé (retour d'une action).
  */
@@ -58,22 +59,33 @@ async function renderSessionPanel(session, notice) {
   );
 
   if (inProgress) {
-    container.addActionRowComponents(row(button(`atm:ppds:${id}`, ButtonStyle.Secondary, EMOJI.BOUTON_NOUVELLE_PDS, 'Nouvelle PDS')));
-  } else {
     container.addActionRowComponents(
       row(
-        labelButton(`atm:pinfo:${id}`, ButtonStyle.Secondary, 'Modifier les informations'),
-        labelButton(`atm:pdispatch:${id}`, ButtonStyle.Secondary, 'Gestion du Dispatch'),
+        button(`atm:ppds:${id}`, ButtonStyle.Secondary, EMOJI.BOUTON_NOUVELLE_PDS, 'Nouvelle PDS'),
+        labelButton(`atm:ppdslist:${id}`, ButtonStyle.Secondary, 'Voir les PDS de la session'),
       ),
     );
+  } else {
+    // « Gestion du Dispatch » : premier dispatching à partir des votes. Ensuite, un bouton par action.
+    const first = [labelButton(`atm:pinfo:${id}`, ButtonStyle.Secondary, 'Modifier les informations')];
+    if (!session.dispatchedAt) first.push(labelButton(`atm:pdispatch:${id}`, ButtonStyle.Secondary, 'Gestion du Dispatch'));
+    container.addActionRowComponents(row(...first));
+    if (session.dispatchedAt) {
+      const agents = session.dispatch.filter((agent) => agent.userId !== session.creatorId && agent.userId !== session.supervisorId);
+      const maxAgents = VEHICLE_CAPACITY - (session.supervisorId ? 2 : 1) + 1;
+      container.addActionRowComponents(
+        row(
+          labelButton(`atm:prepl:${id}`, ButtonStyle.Secondary, 'Remplacer un agent').setDisabled(!agents.length),
+          labelButton(`atm:pretire:${id}`, ButtonStyle.Secondary, 'Retirer un agent').setDisabled(!agents.length),
+          labelButton(`atm:padd:${id}`, ButtonStyle.Secondary, 'Ajouter un agent').setDisabled(agents.length >= maxAgents),
+          labelButton(`atm:proles:${id}`, ButtonStyle.Secondary, 'Conducteur / U2R').setDisabled(!agents.length),
+        ),
+      );
+    }
     // Dispatching en plusieurs étapes : Discord ne permet pas d'enchaîner deux modals.
     if (session.pendingDispatch?.length) {
       container.addActionRowComponents(
         row(button(`atm:pdriver:${id}`, ButtonStyle.Primary, EMOJI.BOUTON_CONDUCTEUR, 'Choisir le conducteur')),
-      );
-    } else if (session.pendingReplacement) {
-      container.addActionRowComponents(
-        row(button(`atm:preplace:${id}`, ButtonStyle.Primary, EMOJI.BOUTON_REMPLACANTS, 'Choisir les remplaçants')),
       );
     }
     container.addActionRowComponents(row(labelButton(`atm:pstart:${id}`, ButtonStyle.Success, 'Commencer la session')));

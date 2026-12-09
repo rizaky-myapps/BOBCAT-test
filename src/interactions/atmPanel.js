@@ -22,17 +22,20 @@ const {
   buildDispatchModal,
   buildDriverModal,
   buildPdsModal,
-  buildReplaceModal,
-  buildReplacePickModal,
+  AGENT_FIELDS,
+  buildAgentModal,
+  getPickedAgents,
   buildSessionInfoModal,
 } = require('../atm/sessionModals');
 const {
   agentLabel,
   buildDispatch,
   canManageSession,
+  findConflictingSessions,
   findSession,
   getAgentSlots,
   getDispatchedAgents,
+  getEmployeeIds,
   getAtmVehicles,
   getAvailableChoices,
   getMinAgents,
@@ -44,6 +47,7 @@ const {
   isVehicleUsed,
   memberName,
   resolveVehicle,
+  sessionUrl,
   syncSessionMessage,
   unknownPlateMessage,
 } = require('../atm/service');
@@ -157,11 +161,14 @@ async function handleDispatchButton(interaction, [id]) {
   const session = await loadManageable(interaction, id, 'pending');
   if (!session) return;
 
-  // Agents déjà dispatchés : remplacement (une raison par agent remplacé).
-  const dispatched = getDispatchedAgents(session);
-  if (dispatched.length) {
-    const agents = dispatched.map((agent) => ({ userId: agent.userId, name: memberName(interaction.guild, agent.userId) }));
-    return interaction.showModal(buildReplaceModal(session, agents));
+  // Dispatching déjà fait : les agents se gèrent avec Remplacer / Retirer / Ajouter un agent.
+  if (session.dispatchedAt) {
+    return interaction.update(
+      await renderSessionPanel(
+        session,
+        `${EMOJI.INFO} Le dispatching est déjà fait : utilise « Remplacer un agent », « Retirer un agent » ou « Ajouter un agent ».`,
+      ),
+    );
   }
 
   const voters = getCandidates(session).slice(0, 25);
@@ -172,14 +179,9 @@ async function handleDispatchButton(interaction, [id]) {
   return interaction.showModal(buildDispatchModal(session, options, getAgentSlots(session)));
 }
 
-/** Agents pouvant être ajoutés au dispatch : ont voté, ne sont pas sur le dispatch, ni en cours de remplacement. */
+/** Agents pouvant être ajoutés au dispatch : ont voté et ne sont pas sur le dispatch. */
 function getCandidates(session) {
-  const excluded = new Set([
-    session.creatorId,
-    session.supervisorId,
-    ...session.dispatch.map((agent) => agent.userId),
-    ...(session.pendingReplacement?.agents ?? []).map((agent) => agent.userId),
-  ]);
+  const excluded = new Set([session.creatorId, session.supervisorId, ...session.dispatch.map((agent) => agent.userId)]);
   return session.available.filter((userId) => !excluded.has(userId));
 }
 
@@ -206,54 +208,28 @@ async function continueWithGroup(interaction, session, group, intro) {
 }
 
 /**
- * Enregistre le dispatch final. Les agents remplacés sont retirés de la session (dispatch et disponibles)
- * et la raison de leur remplacement est conservée.
- * Les agents qui viennent d'être dispatchés sont prévenus dans le salon RECHERCHE ATM, sauf sur une session
- * dispatchée à la main avant d'être postée.
+ * Enregistre le premier dispatching (à partir des votes). Les agents dispatchés sont prévenus dans le salon
+ * RECHERCHE ATM, sauf sur une session dispatchée à la main avant d'être postée.
  */
 async function finalizeDispatch(interaction, session, agents) {
-  const previousIds = getDispatchedAgents(session).map((agent) => agent.userId);
-  const replaced = session.pendingReplacement?.agents ?? [];
-  const replacedIds = replaced.map((agent) => agent.userId);
   const dispatch = buildDispatch(interaction.guild, session.creatorId, session.supervisorId, agents);
-
-  const update = {
-    $set: {
-      dispatch,
-      dispatchedAt: session.dispatchedAt ?? new Date(),
-      pendingDispatch: [],
-      pendingReplacement: null,
-      available: session.available.filter((userId) => !replacedIds.includes(userId)),
-    },
-  };
-  if (replaced.length) {
-    update.$set.replacements = [
-      ...session.replacements.map((entry) => entry.toObject?.() ?? entry),
-      ...replaced.map((agent) => ({ userId: agent.userId, reason: agent.reason, by: interaction.user.id, at: new Date() })),
-    ];
-  }
+  const update = { $set: { dispatch, dispatchedAt: session.dispatchedAt ?? new Date(), pendingDispatch: [], pendingReplacement: null } };
 
   const updated = await AtmSession.findOneAndUpdate({ _id: session._id, status: 'pending' }, update, AFTER);
   if (!updated) return interaction.update(await renderSessionPanel(session, STATUS_ERRORS.pending));
-  logAction(
-    'Session',
-    `Dispatch de la session ${session._id} mis à jour par ${who(interaction)} : ${dispatch.map((agent) => agent.userId).join(', ')}${
-      replaced.length ? ` — remplacés : ${replaced.map((agent) => `${agent.userId} (${agent.reason})`).join(', ')}` : ''
-    }`,
-  );
+  logAction('Session', `Dispatch de la session ${session._id} fait par ${who(interaction)} : ${dispatch.map((agent) => agent.userId).join(', ')}`);
   await syncSessionMessage(interaction.client, updated);
 
-  const notice = [`${EMOJI.SUCCES} Dispatch mis à jour. Le bouton « Je suis disponible » est désormais inutilisable.`];
-  if (replaced.length) {
-    notice.push(...replaced.map((agent) => `${EMOJI.REMPLACEMENT} <@${agent.userId}> retiré de la session : ${agent.reason}`));
-  }
-  const newIds = agents.map((agent) => agent.userId).filter((userId) => !previousIds.includes(userId));
-  if (!updated.manualDispatch) {
-    // Ping des nouveaux agents dispatchés dans le salon RECHERCHE ATM (avec le lien vers la session).
-    const sent = await notifyDispatchedAgents(interaction.client, updated, newIds);
-    if (sent) notice.push(`${EMOJI.ENVOI} ${newIds.map((userId) => `<@${userId}>`).join(', ')} prévenu(s) dans <#${sent.channelId}>.`);
-  }
+  const notice = [`${EMOJI.SUCCES} Dispatch fait. Le bouton « Je suis disponible » est désormais inutilisable.`];
+  await notifyNewAgents(interaction, updated, agents.map((agent) => agent.userId), notice);
   return interaction.update(await renderSessionPanel(updated, notice.join('\n')));
+}
+
+/** Ping des nouveaux agents dans le salon RECHERCHE ATM (pas sur une session dispatchée à la main). */
+async function notifyNewAgents(interaction, session, userIds, notice) {
+  if (session.manualDispatch || !userIds.length) return;
+  const sent = await notifyDispatchedAgents(interaction.client, session, userIds);
+  if (sent) notice.push(`${EMOJI.ENVOI} ${userIds.map((userId) => `<@${userId}>`).join(', ')} prévenu(s) dans <#${sent.channelId}>.`);
 }
 
 async function handleDispatchModal(interaction, [id]) {
@@ -265,94 +241,6 @@ async function handleDispatchModal(interaction, [id]) {
   const error = checkAgentGroup(interaction.guild, session, selected);
   if (error) return interaction.update(await renderSessionPanel(session, error));
   return continueWithGroup(interaction, session, selected, '');
-}
-
-/* ------------------------------------------------------------------ */
-/* Remplacement d'agents déjà dispatchés                               */
-/* ------------------------------------------------------------------ */
-
-/** Modal des raisons : les agents dont la raison est remplie seront remplacés (retirés de la session). */
-async function handleReplaceModal(interaction, [id]) {
-  const session = await loadManageable(interaction, id, 'pending');
-  if (!session) return;
-
-  const dispatched = getDispatchedAgents(session);
-  const toReplace = dispatched
-    .map((agent) => {
-      const fieldId = `${FIELDS.replacePrefix}${agent.userId}`;
-      const reason = interaction.fields.fields.has(fieldId) ? interaction.fields.getTextInputValue(fieldId).trim() : '';
-      return { userId: agent.userId, reason };
-    })
-    .filter((agent) => agent.reason);
-
-  const freeSlots = getAgentSlots(session).maxAgents - dispatched.length;
-  if (!toReplace.length && freeSlots <= 0) {
-    return interaction.update(
-      await renderSessionPanel(session, `${EMOJI.ERREUR} Indique la raison du remplacement pour au moins un agent (le dispatch est complet).`),
-    );
-  }
-
-  const updated = await AtmSession.findByIdAndUpdate(
-    session._id,
-    { $set: { pendingReplacement: { agents: toReplace }, pendingDispatch: [] } },
-    AFTER,
-  );
-  const lines = toReplace.map((agent) => `${EMOJI.REMPLACEMENT} <@${agent.userId}> : ${agent.reason}`);
-  return interaction.update(
-    await renderSessionPanel(
-      updated,
-      [
-        toReplace.length ? `**Agents à remplacer :**\n${lines.join('\n')}` : '**Aucun agent à remplacer.**',
-        'Clique sur « Choisir les remplaçants » pour continuer.',
-      ].join('\n'),
-    ),
-  );
-}
-
-/** Agents gardés lors d'un remplacement en cours. */
-function getKeptAgents(session) {
-  const replacedIds = (session.pendingReplacement?.agents ?? []).map((agent) => agent.userId);
-  return getDispatchedAgents(session)
-    .map((agent) => agent.userId)
-    .filter((userId) => !replacedIds.includes(userId));
-}
-
-async function handleReplacePickButton(interaction, [id]) {
-  const session = await loadManageable(interaction, id, 'pending');
-  if (!session) return;
-  if (!session.pendingReplacement) {
-    return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Remplacement expiré : recommence avec « Dispatching ».`));
-  }
-
-  const kept = getKeptAgents(session);
-  const max = getAgentSlots(session).maxAgents - kept.length;
-  const candidates = getCandidates(session).slice(0, 25);
-  // Personne d'autre n'a voté : les agents remplacés sont simplement retirés.
-  if (!candidates.length || max <= 0) {
-    const error = checkAgentGroup(interaction.guild, session, kept, { allowEmpty: true });
-    if (error) return interaction.update(await renderSessionPanel(session, error));
-    return continueWithGroup(interaction, session, kept, `${EMOJI.INFO} Aucun autre agent disponible : pas de remplaçant.\n`);
-  }
-
-  const options = candidates.map((userId) => ({ label: agentLabel(interaction.guild, userId), value: userId }));
-  return interaction.showModal(buildReplacePickModal(session, options, max));
-}
-
-async function handleReplacePickModal(interaction, [id]) {
-  const session = await loadManageable(interaction, id, 'pending');
-  if (!session) return;
-  if (!session.pendingReplacement) {
-    return interaction.update(await renderSessionPanel(session, `${EMOJI.ERREUR} Remplacement expiré : recommence avec « Dispatching ».`));
-  }
-
-  const candidates = getCandidates(session);
-  const picked = (interaction.fields.fields.get(FIELDS.replacements)?.values ?? []).filter((userId) =>
-    candidates.includes(userId),
-  );
-  const group = [...getKeptAgents(session), ...picked];
-  const error = checkAgentGroup(interaction.guild, session, group, { allowEmpty: true });
-  if (error) return interaction.update(await renderSessionPanel(session, error));
-  return continueWithGroup(interaction, session, group, '');
 }
 
 /** Agents en attente de dispatching qui doivent être en moto (au-delà des places du véhicule). */
@@ -400,6 +288,259 @@ async function handleDriverModal(interaction, [id]) {
     moto: userId === motoId,
   }));
   return finalizeDispatch(interaction, session, agents);
+}
+
+/* ------------------------------------------------------------------ */
+/* Agents après le dispatching : Remplacer / Retirer / Ajouter, Conducteur / U2R */
+/* ------------------------------------------------------------------ */
+
+/** Agents du dispatch (hors CO-ATM et superviseur) avec leur rôle. */
+const currentAgents = (session) =>
+  getDispatchedAgents(session).map((agent) => ({
+    userId: agent.userId,
+    driver: agent.roles.includes('conducteur'),
+    moto: agent.roles.includes('moto'),
+  }));
+
+/** Personnes pouvant rejoindre le dispatch : celles qui ont voté, puis les autres employés (pas les bots). */
+function getPickCandidates(guild, session) {
+  const excluded = [session.creatorId, session.supervisorId, ...session.dispatch.map((agent) => agent.userId)].filter(Boolean);
+  const voters = session.available.filter((userId) => !excluded.includes(userId));
+  return { voters, employees: getEmployeeIds(guild, [...excluded, ...voters]) };
+}
+
+const toOptions = (guild, userIds) => userIds.map((userId) => ({ label: agentLabel(guild, userId), value: userId }));
+
+/**
+ * Vérifie la personne choisie pour rejoindre le dispatch (une seule, parmi les votes ou les employés,
+ * pas sur une autre session au même moment). Renvoie son identifiant, ou le message d'erreur.
+ */
+async function checkPickedAgent(interaction, session) {
+  const picked = getPickedAgents(interaction);
+  if (picked.length !== 1) return { error: `${EMOJI.ERREUR} Choisis une seule personne, parmi les votes ou parmi les employés.` };
+  const [userId] = picked;
+  const { voters, employees } = getPickCandidates(interaction.guild, session);
+  if (!voters.includes(userId) && !employees.includes(userId)) return { error: `${EMOJI.ERREUR} <@${userId}> ne peut pas être ajouté au dispatch.` };
+  const [conflict] = await findConflictingSessions(session.guildId, userId, session.scheduledAt, session._id);
+  if (conflict) return { error: `${EMOJI.ERREUR} <@${userId}> est déjà sur une session à ce moment-là : ${sessionUrl(conflict)}` };
+  return { userId };
+}
+
+/**
+ * Enregistre les agents du dispatch (l'U2R en dernier), met à jour le message de la session et le panneau.
+ * `removed` : agents retirés (raison conservée, retirés aussi des disponibles) ; `added` : agents prévenus.
+ */
+async function saveAgents(interaction, session, agents, { removed = [], added = [], notice = [] }) {
+  const ordered = [...agents.filter((agent) => !agent.moto), ...agents.filter((agent) => agent.moto)];
+  const set = { dispatch: buildDispatch(interaction.guild, session.creatorId, session.supervisorId, ordered) };
+  if (removed.length) {
+    const removedIds = removed.map((agent) => agent.userId);
+    set.available = session.available.filter((userId) => !removedIds.includes(userId));
+    set.replacements = [
+      ...session.replacements.map((entry) => entry.toObject?.() ?? entry),
+      ...removed.map((agent) => ({ userId: agent.userId, reason: agent.reason, by: interaction.user.id, at: new Date() })),
+    ];
+  }
+  const updated = await AtmSession.findOneAndUpdate({ _id: session._id, status: 'pending' }, { $set: set }, AFTER);
+  if (!updated) return interaction.update(await renderSessionPanel(session, STATUS_ERRORS.pending));
+  logAction('Session', `Agents de la session ${session._id} modifiés par ${who(interaction)} : ${notice[0] ?? ''}`.replace(/<@(\d+)>/g, '$1'));
+  await syncSessionMessage(interaction.client, updated);
+
+  const lines = [...notice];
+  if (!ordered.some((agent) => agent.driver) && ordered.length) lines.push(`${EMOJI.INFO} Choisis un conducteur avec « Conducteur / U2R ».`);
+  await notifyNewAgents(interaction, updated, added, lines);
+  return interaction.update(await renderSessionPanel(updated, lines.join('\n')));
+}
+
+/** Agents nécessaires pour ouvrir un des modals d'agent (sinon le panneau l'indique). */
+async function requireAgents(interaction, session) {
+  if (currentAgents(session).length) return true;
+  await interaction.update(await renderSessionPanel(session, `${EMOJI.ERREUR} Aucun agent sur le dispatch.`));
+  return false;
+}
+
+/** Remplacer un agent : l'agent, la raison, puis le remplaçant (parmi les votes ou les employés). */
+async function handleReplaceAgentButton(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session || !(await requireAgents(interaction, session))) return;
+  const { voters, employees } = getPickCandidates(interaction.guild, session);
+  if (!voters.length && !employees.length) {
+    return interaction.update(await renderSessionPanel(session, `${EMOJI.ERREUR} Personne d'autre ne peut rejoindre le dispatch (ni vote, ni employé disponible).`));
+  }
+  return interaction.showModal(
+    buildAgentModal({
+      customId: `atm:preplsub:${id}`,
+      title: 'Remplacer un agent',
+      agentsLabel: 'Agent à remplacer',
+      agents: toOptions(interaction.guild, currentAgents(session).map((agent) => agent.userId)),
+      reason: true,
+      pickLabel: 'Remplaçant',
+      voters: toOptions(interaction.guild, voters),
+      employees: toOptions(interaction.guild, employees),
+    }),
+  );
+}
+
+async function handleReplaceAgentModal(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session) return;
+  const agents = currentAgents(session);
+  const [oldId] = interaction.fields.getStringSelectValues(AGENT_FIELDS.agent);
+  const reason = interaction.fields.getTextInputValue(AGENT_FIELDS.reason).trim();
+  const old = agents.find((agent) => agent.userId === oldId);
+
+  let error = null;
+  let userId = null;
+  if (!old) error = `${EMOJI.ERREUR} Cet agent n'est plus sur le dispatch.`;
+  else if (!reason) error = `${EMOJI.ERREUR} Indique la raison du remplacement.`;
+  else ({ userId, error } = await checkPickedAgent(interaction, session));
+  if (!error && old.moto && !isBiker(interaction.guild.members.cache.get(userId))) {
+    error = `${EMOJI.ERREUR} <@${oldId}> est l'U2R : son remplaçant doit être U2R. Sinon, change d'abord l'U2R avec « Conducteur / U2R ».`;
+  }
+  if (error) return interaction.update(await renderSessionPanel(session, `${error}\nAucune modification enregistrée.`));
+
+  const next = agents.map((agent) => (agent.userId === oldId ? { ...agent, userId } : agent));
+  return saveAgents(interaction, session, next, {
+    removed: [{ userId: oldId, reason }],
+    added: [userId],
+    notice: [`${EMOJI.REMPLACEMENT} <@${oldId}> remplacé par <@${userId}> : ${reason}`],
+  });
+}
+
+/** Retirer un agent (sans remplaçant), avec la raison. */
+async function handleRemoveAgentButton(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session || !(await requireAgents(interaction, session))) return;
+  return interaction.showModal(
+    buildAgentModal({
+      customId: `atm:pretiresub:${id}`,
+      title: 'Retirer un agent',
+      agentsLabel: 'Agent à retirer',
+      agents: toOptions(interaction.guild, currentAgents(session).map((agent) => agent.userId)),
+      reason: true,
+    }),
+  );
+}
+
+async function handleRemoveAgentModal(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session) return;
+  const agents = currentAgents(session);
+  const [oldId] = interaction.fields.getStringSelectValues(AGENT_FIELDS.agent);
+  const reason = interaction.fields.getTextInputValue(AGENT_FIELDS.reason).trim();
+  let error = null;
+  if (!agents.some((agent) => agent.userId === oldId)) error = `${EMOJI.ERREUR} Cet agent n'est plus sur le dispatch.`;
+  else if (!reason) error = `${EMOJI.ERREUR} Indique la raison du retrait.`;
+  if (error) return interaction.update(await renderSessionPanel(session, `${error}\nAucune modification enregistrée.`));
+
+  return saveAgents(interaction, session, agents.filter((agent) => agent.userId !== oldId), {
+    removed: [{ userId: oldId, reason }],
+    notice: [`${EMOJI.REMPLACEMENT} <@${oldId}> retiré de la session : ${reason}`],
+  });
+}
+
+/** Ajouter un agent (s'il reste de la place), parmi les votes ou les employés. */
+async function handleAddAgentButton(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session) return;
+  if (currentAgents(session).length >= getAgentSlots(session).maxAgents) {
+    return interaction.update(await renderSessionPanel(session, `${EMOJI.ERREUR} Le dispatch est complet.`));
+  }
+  const { voters, employees } = getPickCandidates(interaction.guild, session);
+  if (!voters.length && !employees.length) {
+    return interaction.update(await renderSessionPanel(session, `${EMOJI.ERREUR} Personne d'autre ne peut rejoindre le dispatch (ni vote, ni employé disponible).`));
+  }
+  return interaction.showModal(
+    buildAgentModal({
+      customId: `atm:paddsub:${id}`,
+      title: 'Ajouter un agent',
+      voters: toOptions(interaction.guild, voters),
+      employees: toOptions(interaction.guild, employees),
+    }),
+  );
+}
+
+async function handleAddAgentModal(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session) return;
+  const agents = currentAgents(session);
+  const { vehicleSeats, maxAgents } = getAgentSlots(session);
+
+  let { userId, error } = agents.length >= maxAgents ? { error: `${EMOJI.ERREUR} Le dispatch est complet.` } : await checkPickedAgent(interaction, session);
+  const added = { userId, driver: false, moto: false };
+  const next = [...agents, added];
+  const notice = [`${EMOJI.SUCCES} <@${userId}> ajouté au dispatch.`];
+  // Au-delà des places du véhicule, un agent part en U2R.
+  if (!error && next.length > vehicleSeats && !agents.some((agent) => agent.moto)) {
+    // L'agent ajouté s'il est U2R, sinon un autre agent U2R (pas le conducteur) ; modifiable avec « Conducteur / U2R ».
+    const biker = [added, ...agents].find((agent) => !agent.driver && isBiker(interaction.guild.members.cache.get(agent.userId)));
+    if (biker) {
+      biker.moto = true;
+      notice.push(`${EMOJI.U2R} <@${biker.userId}> part en U2R (modifiable avec « Conducteur / U2R »).`);
+    } else error = `${EMOJI.ERREUR} Le ${maxAgents}e agent part en U2R : au moins un des agents (autre que le conducteur) doit être U2R.`;
+  }
+  if (error) return interaction.update(await renderSessionPanel(session, `${error}\nAucune modification enregistrée.`));
+  return saveAgents(interaction, session, next, { added: [userId], notice });
+}
+
+/** Changer le conducteur et l'U2R sans refaire le dispatch. */
+async function handleRolesButton(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session || !(await requireAgents(interaction, session))) return;
+  const agents = currentAgents(session);
+  const toOption = (userId) => ({ label: memberName(interaction.guild, userId), value: userId });
+  const needsMoto = agents.length > getAgentSlots(session).vehicleSeats;
+  const bikers = needsMoto ? agents.filter((agent) => isBiker(interaction.guild.members.cache.get(agent.userId))).map((agent) => toOption(agent.userId)) : null;
+  if (needsMoto && !bikers.length) {
+    return interaction.update(await renderSessionPanel(session, `${EMOJI.ERREUR} Un agent doit partir en U2R, mais aucun agent du dispatch n'est U2R.`));
+  }
+  return interaction.showModal(
+    buildDriverModal(session, agents.map((agent) => toOption(agent.userId)), bikers, `atm:prolessub:${id}`, {
+      driverId: agents.find((agent) => agent.driver)?.userId,
+      motoId: agents.find((agent) => agent.moto)?.userId,
+    }),
+  );
+}
+
+async function handleRolesModal(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'pending');
+  if (!session) return;
+  const agents = currentAgents(session);
+  const ids = agents.map((agent) => agent.userId);
+  const [driverId] = interaction.fields.getStringSelectValues(FIELDS.driver);
+  const motoId = interaction.fields.fields.has(FIELDS.moto) ? interaction.fields.getStringSelectValues(FIELDS.moto)[0] : null;
+  const needsMoto = agents.length > getAgentSlots(session).vehicleSeats;
+
+  let error = null;
+  if (!ids.includes(driverId)) error = `${EMOJI.ERREUR} Cet agent n'est plus sur le dispatch.`;
+  else if (needsMoto) {
+    if (!motoId || !ids.includes(motoId) || !isBiker(interaction.guild.members.cache.get(motoId))) error = `${EMOJI.ERREUR} Sélectionne un U2R.`;
+    else if (motoId === driverId) error = `${EMOJI.ERREUR} Le conducteur ne peut pas être l'U2R.`;
+  }
+  if (error) return interaction.update(await renderSessionPanel(session, `${error}\nAucune modification enregistrée.`));
+
+  const next = agents.map((agent) => ({ ...agent, driver: agent.userId === driverId, moto: needsMoto && agent.userId === motoId }));
+  return saveAgents(interaction, session, next, {
+    notice: [`${EMOJI.SUCCES} Conducteur : <@${driverId}>${needsMoto ? ` • U2R : <@${motoId}>` : ''}.`],
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Voir les PDS de la session (pendant la session)                     */
+/* ------------------------------------------------------------------ */
+
+async function handlePdsListButton(interaction, [id]) {
+  const session = await loadManageable(interaction, id, 'in_progress');
+  if (!session) return;
+  const list = (await PdsAtm.find({ sessionId: session._id })).sort((a, b) => a.number - b.number);
+  const lines = list.map((pds) => {
+    const url = `https://discord.com/channels/${pds.guildId}/${pds.channelId}/${pds.messageId}`;
+    const time = pds.createdAt ? ` • <t:${toUnix(pds.createdAt)}:t>` : '';
+    return `> - **PDS n°${String(pds.number).padStart(2, '0')}** • ${pds.mallettes} mallette${pds.mallettes > 1 ? 's' : ''}${time} : ${url}`;
+  });
+  return interaction.reply(
+    ephemeralText([`### PDS de la session (${list.length})`, lines.length ? lines.join('\n') : 'Aucune PDS sur cette session pour le moment.'].join('\n')),
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -562,9 +703,15 @@ module.exports = {
   handleKeepButton,
   handleDispatchButton,
   handleDispatchModal,
-  handleReplaceModal,
-  handleReplacePickButton,
-  handleReplacePickModal,
+  handleReplaceAgentButton,
+  handleReplaceAgentModal,
+  handleRemoveAgentButton,
+  handleRemoveAgentModal,
+  handleAddAgentButton,
+  handleAddAgentModal,
+  handleRolesButton,
+  handleRolesModal,
+  handlePdsListButton,
   handleDriverButton,
   handleDriverModal,
   handleInfoButton,
