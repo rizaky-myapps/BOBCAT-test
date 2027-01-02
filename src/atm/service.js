@@ -3,6 +3,7 @@ const { isValidObjectId } = require('mongoose');
 const AtmSession = require('../models/AtmSession');
 const AtmSessionBasket = require('../models/AtmSessionBasket');
 const Vehicle = require('../models/Vehicle');
+const { tagIdsForMission } = require('../gestion/vehicleTags');
 const { config } = require('../config');
 const { renderSessionMessage } = require('./message');
 const {
@@ -280,11 +281,12 @@ async function getUsedResources(guildId, scheduledAt, excludeId = null) {
 }
 
 /**
- * Véhicules proposés dans /atm : ceux de la base (/gestion → Véhicules) ayant le tag ATM, triés par nom.
- * La valeur du menu est la plaque.
+ * Véhicules proposés dans /atm : ceux de la base (/gestion → Véhicules) ayant un tag dont une des missions est
+ * « Session ATM » (/gestion → Tags des véhicules), triés par nom. La valeur du menu est la plaque.
  */
 async function getAtmVehicles(guildId) {
-  const vehicles = await Vehicle.find({ guildId, tag: 'atm' });
+  const tagIds = new Set((await tagIdsForMission(guildId, 'atm')).map(String));
+  const vehicles = (await Vehicle.find({ guildId })).filter((vehicle) => (vehicle.tags ?? []).some((id) => tagIds.has(String(id))));
   return vehicles
     .sort((a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base', numeric: true }) || a.plate.localeCompare(b.plate, 'fr', { numeric: true }))
     .map((vehicle) => ({ value: vehicle.plate, label: `${vehicle.plate} (${vehicle.name})` }));

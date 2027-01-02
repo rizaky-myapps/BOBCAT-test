@@ -24,6 +24,12 @@ const GESTION_OPTIONS = [
     emoji: EMOJI.MENU_GESTION_VEHICULES,
   },
   {
+    value: 'tags',
+    label: 'Tags des véhicules',
+    description: 'Créer / Modifier / Supprimer des tags de véhicules et leurs missions',
+    emoji: EMOJI.MENU_GESTION_TAGS,
+  },
+  {
     value: 'sep',
     label: 'Séparateur de semaine',
     description: 'Ajouter / Supprimer des séparateurs de semaine dans un ou plusieurs salons ou fils',
@@ -55,7 +61,7 @@ const renderGestionMenu = () => ephemeralPanel(panelMessage(menuContainer()));
 /**
  * Message /gestion avec une partie ouverte : le menu (sans cette partie dans la liste), puis le container de la
  * partie en dessous, dans le même message.
- * @param {'lieux'|'sup'|'vehicules'|'sep'|'bot'} open
+ * @param {'lieux'|'sup'|'vehicules'|'tags'|'sep'|'bot'} open
  * @param {import('discord.js').ContainerBuilder} container
  */
 const gestionMessage = (open, container) => ({

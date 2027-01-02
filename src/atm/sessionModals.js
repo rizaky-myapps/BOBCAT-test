@@ -238,14 +238,18 @@ function buildPdsModal(session) {
     );
 }
 
-/** Listes d'agents du modal « Remplissage unique sans session » de /atm (25 employés par liste ; 3 listes + mallettes + photo = 5 champs). */
-const STANDALONE_AGENT_FIELDS = ['pds_agents_1', 'pds_agents_2', 'pds_agents_3'];
+/** Listes d'agents du modal « Remplissage unique sans session » de /atm (25 employés par liste ; 2 listes + plaque + mallettes + photo = 5 champs). */
+const STANDALONE_AGENT_FIELDS = ['pds_agents_1', 'pds_agents_2'];
+/** Plaque du véhicule de la PDS sans session. */
+const STANDALONE_PLATE_FIELD = 'pds_plaque';
+/** Nom du véhicule, demandé si la plaque n'est pas dans la liste des véhicules. */
+const STANDALONE_VEHICLE_NAME_FIELD = 'pds_vehicule';
 /** Agents à choisir dans une PDS faite sans session, en plus de celui qui la poste (CO-ATM par défaut). */
 const STANDALONE_MAX_AGENTS = 3;
 
 /**
  * Modal « Remplissage unique sans session » de /atm (PDS sans session) : jusqu'à 3 agents parmi les employés (celui qui poste n'y
- * est pas : il est le CO-ATM par défaut), mallettes, photo de l'ATM.
+ * est pas : il est le CO-ATM par défaut ; 2 listes de 25), plaque du véhicule, mallettes, photo de l'ATM.
  * @param {{ label: string, value: string }[]} employees
  */
 function buildStandalonePdsModal(employees) {
@@ -271,8 +275,39 @@ function buildStandalonePdsModal(employees) {
     }
     modal.addLabelComponents(label);
   });
-  return modal.addLabelComponents(mallettesLabel(), photoLabel("Emplacement de l'ATM", 'Photo de l’emplacement du distributeur.', true));
+  return modal.addLabelComponents(
+    new LabelBuilder()
+      .setLabel('Plaque du véhicule')
+      .setDescription("Si elle n'est pas dans la liste des véhicules, le nom du véhicule te sera demandé.")
+      .setTextInputComponent(
+        new TextInputBuilder()
+          .setCustomId(STANDALONE_PLATE_FIELD)
+          .setStyle(TextInputStyle.Short)
+          .setPlaceholder('Ex. : 12ABC345')
+          .setMaxLength(8),
+      ),
+    mallettesLabel(),
+    photoLabel("Emplacement de l'ATM", 'Photo de l’emplacement du distributeur.', true),
+  );
 }
+
+/** Nom du véhicule de la PDS sans session (plaque absente de la liste des véhicules). */
+const buildStandaloneVehicleModal = (customId, plate) =>
+  new ModalBuilder()
+    .setCustomId(customId)
+    .setTitle('Véhicule de la PDS')
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel('Nom du véhicule')
+        .setDescription(`Véhicule de la plaque ${plate}.`)
+        .setTextInputComponent(
+          new TextInputBuilder()
+            .setCustomId(STANDALONE_VEHICLE_NAME_FIELD)
+            .setStyle(TextInputStyle.Short)
+            .setPlaceholder('Ex. : Buffalo')
+            .setMaxLength(40),
+        ),
+    );
 
 /** Agents choisis dans le modal « Remplissage unique sans session » de /atm. */
 const getStandaloneAgents = (interaction) => [
@@ -304,6 +339,9 @@ module.exports = {
   buildPdsModal,
   buildPdsEditModal,
   STANDALONE_MAX_AGENTS,
+  STANDALONE_PLATE_FIELD,
+  STANDALONE_VEHICLE_NAME_FIELD,
   buildStandalonePdsModal,
+  buildStandaloneVehicleModal,
   getStandaloneAgents,
 };

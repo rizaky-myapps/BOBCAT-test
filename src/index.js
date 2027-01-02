@@ -8,6 +8,7 @@ const { handleInteraction } = require('./interactions');
 const { deployCommands } = require('./commands/deploy');
 const { startJobs } = require('./jobs');
 const { applySavedPresence } = require('./gestion/botPresence');
+const { migrateVehicleTags } = require('./gestion/vehicleTags');
 const { printStartupReport } = require('./startupReport');
 const { logAction } = require('./utils/logger');
 
@@ -55,6 +56,7 @@ process.on('unhandledRejection', (error) => console.error('[Bot] Promesse rejet�
 (async () => {
   try {
     await connectDatabase(config.mongo.uri, config.mongo.dbName);
+    await migrateVehicleTags().catch((error) => console.error('[BDD] Conversion des tags des véhicules impossible :', error));
     await client.login(config.discord.token);
   } catch (error) {
     console.error('[Bot] Démarrage impossible :', error);

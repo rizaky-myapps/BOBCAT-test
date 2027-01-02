@@ -19,6 +19,8 @@ const pdsAtmSchema = new Schema(
       url: { type: String, required: true },
       publicId: { type: String, required: true },
     },
+    /** PDS sans session : véhicule, « PLAQUE - NOM » (nom de la liste des véhicules, sinon celui indiqué). */
+    vehicle: { type: String, default: null },
     /** Agents de la session au moment de la PDS, déjà formatés ("[22] • Yvick Waler"). */
     agents: [{ type: String }],
     createdBy: { type: String, required: true },

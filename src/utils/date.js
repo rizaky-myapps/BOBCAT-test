@@ -85,6 +85,16 @@ function getDayBounds(date, timeZone) {
   };
 }
 
+/** Début de la semaine de `date` (lundi 00:00) dans le fuseau `timeZone`. */
+function getWeekStart(date, timeZone) {
+  const [day, month, year] = formatDate(date, timeZone).split('/').map(Number);
+  // Date calendaire à midi UTC : pas de décalage possible avec les changements d'heure.
+  const sinceMonday = (new Date(Date.UTC(year, month - 1, day, 12)).getUTCDay() + 6) % 7;
+  const monday = new Date(Date.UTC(year, month - 1, day - sinceMonday, 12));
+  const pad = (n) => String(n).padStart(2, '0');
+  return parseDateTime(`${pad(monday.getUTCDate())}/${pad(monday.getUTCMonth() + 1)}/${monday.getUTCFullYear()} 00:00`, timeZone);
+}
+
 const plural = (count, word) => `${count} ${word}${count > 1 ? 's' : ''}`;
 
 /**
@@ -116,4 +126,4 @@ function getUpcomingDays(now, timeZone, count = 7) {
 /** Timestamp Unix (secondes) utilisé par les balises <t:...> de Discord. */
 const toUnix = (date) => Math.floor(date.getTime() / 1000);
 
-module.exports = { parseDateTime, formatDateTime, formatDate, dayKey, getDayBounds, getUpcomingDays, toUnix };
+module.exports = { parseDateTime, formatDateTime, formatDate, dayKey, getDayBounds, getUpcomingDays, getWeekStart, toUnix };

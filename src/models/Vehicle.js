@@ -10,7 +10,9 @@ const vehicleSchema = new Schema(
     plate: { type: String, required: true },
     /** Kilométrage du prochain entretien. */
     nextServiceKm: { type: Number, required: true },
-    /** Tag (« atm » : utilisé seulement pour les sessions ATM, proposé dans /atm), null si aucun. */
+    /** Tags du véhicule (Vehicule-Tags) : ses missions indiquent où il est proposé. */
+    tags: [{ type: Schema.Types.ObjectId }],
+    /** Ancien tag unique (« atm ») : converti au démarrage en tag « ATM » (mission Session ATM), puis vidé. */
     tag: { type: String, default: null },
   },
   { timestamps: true },

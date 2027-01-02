@@ -80,8 +80,8 @@ const isStandaloneEditable = (pds) =>
 /**
  * Message (Components V2) d'une PDS ATM.
  * PDS d'une session : immatriculation et lien vers la session ; le bouton ✏️ n'est utilisable que tant que la
- * session est en cours. PDS sans session (« Remplissage unique sans session » de /atm) : pas d'immatriculation, bouton grisé « Remplissage unique sans session » à la place
- * du lien vers la session, ✏️ utilisable pendant 15 min.
+ * session est en cours. PDS sans session (« Remplissage unique sans session » de /atm) : véhicule (« PLAQUE - NOM ») sous la
+ * date, bouton grisé « Remplissage unique sans session » à la place du lien vers la session, ✏️ utilisable pendant 15 min.
  */
 function renderPdsMessage(pds, session) {
   const editable = session ? session.status === 'in_progress' : isStandaloneEditable(pds);
@@ -110,6 +110,7 @@ function renderPdsMessage(pds, session) {
           ...pds.agents.map((agent) => `> - ${agent}`),
           `- **__Mallettes :__** \`${pds.mallettes}\``,
           `- **__Date :__** \`${formatDate(date, config.timezone)}\``,
+          !session && pds.vehicle ? `- **__Véhicule :__** \`${pds.vehicle}\`` : null,
         ]
           .filter(Boolean)
           .join('\n'),
@@ -159,11 +160,11 @@ const pdsFolder = (sessionId) => `pds/${sessionId ?? 'hors-session'}`;
  * Crée une PDS : photo envoyée sur Cloudinary, numéro du jour, message dans BOBCAT_PDS_ATM_CHANNEL_ID.
  * Le numéro repart à 1 chaque jour ; le jour est celui de la session (une session commencée à 23h
  * et finie à 1h compte pour le jour où elle a commencé), ou le jour même pour une PDS sans session.
- * @param {{ session?: object|null, agentIds?: string[], mallettes: number, attachment: object }} params
+ * @param {{ session?: object|null, agentIds?: string[], vehicle?: string|null, mallettes: number, attachment: object }} params
  *   session : PDS de la session (agents du dispatch) ; sinon agentIds : agents choisis (« Remplissage unique sans session » de /atm), celui qui poste
- *   la PDS étant ajouté en premier comme CO-ATM.
+ *   la PDS étant ajouté en premier comme CO-ATM, et vehicle : « PLAQUE - NOM ».
  */
-async function createPds(interaction, { session = null, agentIds = [], mallettes, attachment }) {
+async function createPds(interaction, { session = null, agentIds = [], vehicle = null, mallettes, attachment }) {
   const channel = await fetchPdsChannel(interaction.client);
   const image = await uploadImageFromUrl(attachment.url, pdsFolder(session?._id), squareCrop(attachment));
   const key = dayKey(session ? session.scheduledAt : new Date(), config.timezone);
@@ -187,6 +188,7 @@ async function createPds(interaction, { session = null, agentIds = [], mallettes
           mallettes,
           image,
           agents,
+          vehicle: session ? null : vehicle,
           createdBy: interaction.user.id,
         });
       } catch (error) {

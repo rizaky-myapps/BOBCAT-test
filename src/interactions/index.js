@@ -8,6 +8,8 @@ const {
   handlePdsEditButton,
   handlePdsEditModal,
   handleStandalonePdsModal,
+  handleStandaloneVehicleButton,
+  handleStandaloneVehicleModal,
 } = require('./pds');
 const { handleAvailableButton, handleManageButton } = require('./atmSession');
 const { handleSupervisorAccept, handleSupervisorRefuse } = require('./supervisor');
@@ -79,6 +81,8 @@ const componentHandlers = {
   'pds:delno': handlePdsDeleteCancel,
   // Remplissage unique sans session (PDS sans session)
   'pdsatm:sub': handleStandalonePdsModal,
+  'pdsatm:veh': handleStandaloneVehicleButton,
+  'pdsatm:vehsub': handleStandaloneVehicleModal,
   // /experience-atm (temporaire)
   'exp:save': require('../commands/experienceAtm').handleExperienceModal,
   // Demande de supervision (salon CO-ATM)
@@ -127,6 +131,12 @@ const componentHandlers = {
   'veh:editsub': gestion.handleVehicleEditModal,
   'veh:del': gestion.handleVehicleDeleteButton,
   'veh:delsub': gestion.handleVehicleDeleteModal,
+  'vtag:add': gestion.handleTagAddButton,
+  'vtag:addsub': gestion.handleTagAddModal,
+  'vtag:edit': gestion.handleTagEditSelect,
+  'vtag:editsub': gestion.handleTagEditModal,
+  'vtag:del': gestion.handleTagDeleteButton,
+  'vtag:delsub': gestion.handleTagDeleteModal,
   'lieu:add': gestion.handlePlaceAddButton,
   'lieu:addsub': gestion.handlePlaceAddModal,
   'lieu:pen': gestion.handlePlacePen,

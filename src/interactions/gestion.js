@@ -4,6 +4,8 @@ const PatrolPlace = require('../models/PatrolPlace');
 const SeparatorChannel = require('../models/SeparatorChannel');
 const SeparatorText = require('../models/SeparatorText');
 const vehicles = require('../gestion/vehicles');
+const vehicleTags = require('../gestion/vehicleTags');
+const VehicleTag = require('../models/VehicleTag');
 const places = require('../gestion/places');
 const separators = require('../gestion/separators');
 const botPresence = require('../gestion/botPresence');
@@ -36,6 +38,7 @@ const PANELS = {
   lieux: (interaction) => places.renderPlacePanel(interaction.guildId),
   sup: (interaction) => supervisors.renderSupervisorPanel(interaction.guild),
   vehicules: (interaction) => vehicles.renderVehiclePanel(interaction.guildId),
+  tags: (interaction) => vehicleTags.renderTagPanel(interaction.guildId),
   sep: (interaction) => separators.renderSeparatorPanel(interaction.guild),
   bot: () => botPresence.renderBotPresencePanel(),
 };
@@ -58,7 +61,7 @@ const handleVehiclePage = (interaction, [page]) => updateVehiclePanel(interactio
 
 async function handleVehicleAddButton(interaction, [page]) {
   const names = vehicles.groupVehicles(await Vehicle.find({ guildId: interaction.guildId })).map((group) => group.name);
-  return interaction.showModal(vehicles.buildAddModal(page, names));
+  return interaction.showModal(vehicles.buildAddModal(page, names, await vehicleTags.getTags(interaction.guildId)));
 }
 
 async function handleVehicleAddModal(interaction, [page]) {
@@ -68,7 +71,8 @@ async function handleVehicleAddModal(interaction, [page]) {
   const rawName = isOther ? normalizeSpaces(fields.getTextInputValue(vehicles.FIELDS.otherName)) : normalizeSpaces(nameChoice);
   const plate = vehicles.normalizePlate(fields.getTextInputValue(vehicles.FIELDS.plate));
   const km = vehicles.parseKm(fields.getTextInputValue(vehicles.FIELDS.km));
-  const [tag = null] = fields.fields.get(vehicles.FIELDS.tag)?.values ?? [];
+  const allTags = await vehicleTags.getTags(interaction.guildId);
+  const tagIds = vehicles.readTagSelection(interaction, allTags);
 
   if (!rawName) {
     return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Tu as choisi « Autre » : écris le nom du véhicule dans le champ prévu.`));
@@ -76,24 +80,24 @@ async function handleVehicleAddModal(interaction, [page]) {
   const plateError = vehicles.getPlateError(plate);
   if (plateError) return interaction.reply(ephemeralText(plateError));
   if (km === null) return interaction.reply(ephemeralText(vehicles.KM_ERROR));
-  if (tag && !vehicles.TAGS.some((item) => item.value === tag)) return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Tag invalide.`));
 
   // Même nom qu'un véhicule existant (majuscules / accents près) : regroupé sous le nom existant.
   const existing = await Vehicle.find({ guildId: interaction.guildId });
   const name = existing.find((vehicle) => vehicles.sameName(vehicle.name, rawName))?.name ?? rawName;
 
   try {
-    await Vehicle.create({ guildId: interaction.guildId, name, plate, nextServiceKm: km, tag });
+    await Vehicle.create({ guildId: interaction.guildId, name, plate, nextServiceKm: km, tags: tagIds });
   } catch (error) {
     if (!isDuplicate(error)) throw error;
     return interaction.reply(ephemeralText(`${EMOJI.ERREUR} La plaque \`${plate}\` est déjà enregistrée.`));
   }
-  logAction('BDD', `Création dans Vehicule-List : ${name} ${plate} (prochain entretien ${km} km${tag ? `, tag ${tag}` : ''}) par ${who(interaction)}`);
+  const tagNames = vehicles.vehicleTagNames({ tags: tagIds }, allTags);
+  logAction('BDD', `Création dans Vehicule-List : ${name} ${plate} (prochain entretien ${km} km${tagNames.length ? `, tags ${tagNames.join(', ')}` : ''}) par ${who(interaction)}`);
   logChange(interaction, 'a ajouté un véhicule', [
     detail('Véhicule', name),
     detail('Plaque', plate),
     detail('Prochain entretien', vehicles.formatKm(km)),
-    ...(tag ? [detail('Tag', vehicles.TAGS.find((item) => item.value === tag)?.label ?? tag)] : []),
+    ...(tagNames.length ? [detail(tagNames.length > 1 ? 'Tags' : 'Tag', tagNames.join(', '))] : []),
   ]);
   return updateVehiclePanel(interaction, { page: Number(page), focus: name });
 }
@@ -111,7 +115,7 @@ async function handleVehicleEditButton(interaction, [vehicleId, page]) {
   }
   const all = await Vehicle.find({ guildId: interaction.guildId });
   const group = vehicles.groupVehicles(all).find((item) => vehicles.sameName(item.name, vehicle.name));
-  return interaction.showModal(vehicles.buildEditModal(group, vehicleId, page));
+  return interaction.showModal(vehicles.buildEditModal(group, vehicleId, page, await vehicleTags.getTags(interaction.guildId)));
 }
 
 async function handleVehicleEditModal(interaction, [, page]) {
@@ -121,22 +125,26 @@ async function handleVehicleEditModal(interaction, [, page]) {
   const km = vehicles.parseKm(interaction.fields.getTextInputValue(vehicles.FIELDS.km));
   if (km === null) return interaction.reply(ephemeralText(vehicles.KM_ERROR));
 
+  const allTags = await vehicleTags.getTags(interaction.guildId);
+  const tagIds = vehicles.readTagSelection(interaction, allTags, { emptyMeansUnchanged: true });
+
   const previous = await findVehicle(interaction, selectedId);
   const vehicle = previous
     ? await Vehicle.findOneAndUpdate(
         { _id: selectedId, guildId: interaction.guildId },
-        { $set: { nextServiceKm: km } },
+        { $set: { nextServiceKm: km, ...(tagIds ? { tags: tagIds } : {}) } },
         { returnDocument: 'after' },
       )
     : null;
   if (!vehicle) return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Ce véhicule n'existe plus.`));
-  logAction('BDD', `Modification dans Vehicule-List : ${vehicle.name} ${vehicle.plate} → prochain entretien ${km} km par ${who(interaction)}`);
-  if (previous.nextServiceKm !== km) {
-    logChange(interaction, 'a modifié un véhicule', [
-      detail('Véhicule', `${vehicle.name} • ${vehicle.plate}`),
-      change('Prochain entretien', vehicles.formatKm(previous.nextServiceKm), vehicles.formatKm(km)),
-    ]);
-  }
+  const tagsBefore = vehicles.vehicleTagNames(previous, allTags).join(', ') || 'aucun';
+  const tagsAfter = vehicles.vehicleTagNames(vehicle, allTags).join(', ') || 'aucun';
+  logAction('BDD', `Modification dans Vehicule-List : ${vehicle.name} ${vehicle.plate} → prochain entretien ${km} km, tags ${tagsAfter} par ${who(interaction)}`);
+  const changes = [
+    ...(previous.nextServiceKm !== km ? [change('Prochain entretien', vehicles.formatKm(previous.nextServiceKm), vehicles.formatKm(km))] : []),
+    ...(tagsBefore !== tagsAfter ? [change('Tags', tagsBefore, tagsAfter)] : []),
+  ];
+  if (changes.length) logChange(interaction, 'a modifié un véhicule', [detail('Véhicule', `${vehicle.name} • ${vehicle.plate}`), ...changes]);
   return updateVehiclePanel(interaction, { page: Number(page) });
 }
 
@@ -161,6 +169,115 @@ async function handleVehicleDeleteModal(interaction, [page]) {
     }
   }
   return updateVehiclePanel(interaction, { page: Number(page) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Tags des véhicules                                                  */
+/* ------------------------------------------------------------------ */
+
+const updateTagPanel = async (interaction) => interaction.update(await vehicleTags.renderTagPanel(interaction.guildId));
+const tagExists = (name) => `${EMOJI.ERREUR} Un tag « ${name} » existe déjà.`;
+/** Un autre tag du serveur a déjà ce nom (majuscules ignorées). */
+const tagNameTaken = async (interaction, nameKey, exceptId = null) =>
+  (await VehicleTag.find({ guildId: interaction.guildId, nameKey })).some((tag) => String(tag._id) !== String(exceptId));
+
+async function handleTagAddButton(interaction) {
+  if ((await vehicleTags.getTags(interaction.guildId)).length >= vehicleTags.MAX_TAGS) {
+    return interaction.reply(ephemeralText(`${EMOJI.ERREUR} ${vehicleTags.MAX_TAGS} tags maximum : supprimes-en un d'abord.`));
+  }
+  return interaction.showModal(vehicleTags.buildTagModal('vtag:addsub', 'Ajouter un tag'));
+}
+
+async function handleTagAddModal(interaction) {
+  const { values, error } = vehicleTags.readTagFields(interaction.fields);
+  if (error) return interaction.reply(ephemeralText(error));
+  if ((await vehicleTags.getTags(interaction.guildId)).length >= vehicleTags.MAX_TAGS) {
+    return interaction.reply(ephemeralText(`${EMOJI.ERREUR} ${vehicleTags.MAX_TAGS} tags maximum : supprimes-en un d'abord.`));
+  }
+  if (await tagNameTaken(interaction, values.nameKey)) return interaction.reply(ephemeralText(tagExists(values.name)));
+  try {
+    await VehicleTag.create({ guildId: interaction.guildId, ...values });
+  } catch (createError) {
+    if (!isDuplicate(createError)) throw createError;
+    return interaction.reply(ephemeralText(tagExists(values.name)));
+  }
+  logAction('BDD', `Création dans Vehicule-Tags : ${values.name} (${values.missions.join(', ') || 'aucune mission'}) par ${who(interaction)}`);
+  logChange(interaction, 'a ajouté un tag de véhicule', [detail('Tag', values.name), detail('Missions', vehicleTags.missionsText(values))]);
+  return updateTagPanel(interaction);
+}
+
+/** Tag de ce serveur, ou null. */
+const findTag = async (interaction, id) => (isValidObjectId(id) ? VehicleTag.findOne({ _id: id, guildId: interaction.guildId }) : null);
+
+/** « Modifier un tag » (liste du panneau) : modal pré-rempli. */
+async function handleTagEditSelect(interaction) {
+  const tag = await findTag(interaction, interaction.values[0]);
+  if (!tag) {
+    await updateTagPanel(interaction);
+    return interaction.followUp(ephemeralText(`${EMOJI.ERREUR} Ce tag n'existe plus : la liste a été mise à jour.`));
+  }
+  return interaction.showModal(vehicleTags.buildTagModal(`vtag:editsub:${tag._id}`, truncateTitle(`Modifier : ${tag.name}`), tag));
+}
+
+const truncateTitle = (title) => (title.length > 45 ? `${title.slice(0, 44)}…` : title);
+
+async function handleTagEditModal(interaction, [id]) {
+  const { values, error } = vehicleTags.readTagFields(interaction.fields);
+  if (error) return interaction.reply(ephemeralText(error));
+  const previous = await findTag(interaction, id);
+  if (!previous) return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Ce tag n'existe plus.`));
+  if (await tagNameTaken(interaction, values.nameKey, id)) return interaction.reply(ephemeralText(tagExists(values.name)));
+  let tag;
+  try {
+    tag = await VehicleTag.findOneAndUpdate({ _id: id, guildId: interaction.guildId }, { $set: values }, { returnDocument: 'after' });
+  } catch (updateError) {
+    if (!isDuplicate(updateError)) throw updateError;
+    return interaction.reply(ephemeralText(tagExists(values.name)));
+  }
+  if (!tag) return interaction.reply(ephemeralText(`${EMOJI.ERREUR} Ce tag n'existe plus.`));
+  const changes = [
+    ...(previous.name !== tag.name ? [change('Nom', previous.name, tag.name)] : []),
+    ...(vehicleTags.missionsText(previous) !== vehicleTags.missionsText(tag)
+      ? [change('Missions', vehicleTags.missionsText(previous), vehicleTags.missionsText(tag))]
+      : []),
+  ];
+  logAction('BDD', `Modification dans Vehicule-Tags : ${tag.name} (${tag.missions.join(', ') || 'aucune mission'}) par ${who(interaction)}`);
+  if (changes.length) logChange(interaction, 'a modifié un tag de véhicule', [detail('Tag', tag.name), ...changes]);
+  return updateTagPanel(interaction);
+}
+
+async function handleTagDeleteButton(interaction) {
+  const tags = await vehicleTags.getTags(interaction.guildId);
+  if (!tags.length) return updateTagPanel(interaction);
+  return interaction.showModal(vehicleTags.buildDeleteTagModal(tags));
+}
+
+/** Tags supprimés : retirés aussi des véhicules qui les avaient. */
+async function handleTagDeleteModal(interaction) {
+  const ids = getDeleteSelection(interaction).filter(isValidObjectId);
+  const deleted = ids.length ? await VehicleTag.find({ _id: { $in: ids }, guildId: interaction.guildId }) : [];
+  if (deleted.length) {
+    const deletedIds = new Set(deleted.map((tag) => String(tag._id)));
+    await VehicleTag.deleteMany({ _id: { $in: [...deletedIds] }, guildId: interaction.guildId });
+    const used = new Map();
+    for (const vehicle of await Vehicle.find({ guildId: interaction.guildId })) {
+      const removed = (vehicle.tags ?? []).filter((tagId) => deletedIds.has(String(tagId)));
+      if (!removed.length) continue;
+      removed.forEach((tagId) => used.set(String(tagId), (used.get(String(tagId)) ?? 0) + 1));
+      await Vehicle.updateOne({ _id: vehicle._id }, { $set: { tags: vehicle.tags.filter((tagId) => !deletedIds.has(String(tagId))) } });
+    }
+    logAction('BDD', `Suppression dans Vehicule-Tags : ${deleted.map((tag) => tag.name).join(', ')} par ${who(interaction)}`);
+    logChange(
+      interaction,
+      `a supprimé ${count(deleted.length, 'un tag de véhicule', 'tags de véhicule')}`,
+      deleted.map((tag) => {
+        const n = used.get(String(tag._id)) ?? 0;
+        const from = n === 1 ? " • retiré d'un véhicule" : ` • retiré de ${n} véhicules`;
+        return `> - \`${inline(tag.name)}\`${n ? from : ''}`;
+      }),
+    );
+  }
+  return updateTagPanel(interaction);
 }
 
 /* ------------------------------------------------------------------ */
@@ -572,6 +689,12 @@ L'activité n'a pas été modifiée.`));
 }
 
 module.exports = {
+  handleTagAddButton,
+  handleTagAddModal,
+  handleTagDeleteButton,
+  handleTagDeleteModal,
+  handleTagEditModal,
+  handleTagEditSelect,
   handleBotStatusSelect,
   handleBotActivityButton,
   handleBotActivityModal,

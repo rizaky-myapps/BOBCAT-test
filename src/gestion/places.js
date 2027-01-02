@@ -11,6 +11,10 @@ const {
   StringSelectMenuBuilder,
 } = require('discord.js');
 const PatrolPlace = require('../models/PatrolPlace');
+const Patrol = require('../models/Patrol');
+const PatrolDone = require('../models/PatrolDone');
+const { config } = require('../config');
+const { getWeekStart } = require('../utils/date');
 const EMOJI = require('../emoji');
 const { MAX_OPTIONS, button, buildDeleteModal, collator, panelMessage, section, text, textField, truncate } = require('./ui');
 const { gestionMessage } = require('./menu');
@@ -69,11 +73,31 @@ function formatHours(minutes) {
   return `${Math.floor(minutes / 60)}h${rest ? String(rest).padStart(2, '0') : ''}`;
 }
 
+/** Clé d'un passage : le lieu choisi (identifiant), à défaut son nom (passages enregistrés sans identifiant). */
+const visitKey = (visit) => (visit.placeId ? String(visit.placeId) : `nom:${String(visit.name ?? '').toLocaleLowerCase('fr')}`);
+
 /**
- * Temps passé dans le lieu cette semaine (du lundi 00:00 au dimanche 23:59:59), en minutes.
- * Les patrouilles n'enregistrent pas encore de temps (la suite de /patrouille est en développement) : 0.
+ * Temps passé dans chaque lieu cette semaine (du lundi 00:00 au dimanche 23:59:59, fuseau du .env), d'après les
+ * passages des patrouilles en cours et terminées (les patrouilles annulées ne comptent pas). Un passage à cheval
+ * sur deux semaines ne compte que pour sa partie de cette semaine ; un passage en cours compte jusqu'à maintenant.
+ * @returns {Promise<(place: object) => number>} Temps passé dans un lieu, en minutes.
  */
-const getWeeklyTimeSpent = () => 0;
+async function getWeeklyTimes(guildId, now = new Date()) {
+  const start = getWeekStart(now, config.timezone);
+  const patrols = [
+    ...(await Patrol.find({ guildId })),
+    ...(await PatrolDone.find({ guildId, status: 'done', endedAt: { $gte: start } })),
+  ].filter((patrol) => patrol.status !== 'cancelled');
+  const spent = new Map();
+  for (const patrol of patrols) {
+    for (const visit of patrol.visits ?? []) {
+      const from = Math.max(new Date(visit.arrivedAt).getTime(), start.getTime());
+      const to = Math.min(visit.leftAt ? new Date(visit.leftAt).getTime() : now.getTime(), now.getTime());
+      if (to > from) spent.set(visitKey(visit), (spent.get(visitKey(visit)) ?? 0) + (to - from));
+    }
+  }
+  return (place) => Math.floor(((spent.get(String(place._id)) ?? 0) + (spent.get(`nom:${place.nameKey}`) ?? 0)) / 60_000);
+}
 
 /* ------------------------------------------------------------------ */
 /* Panneau                                                             */
@@ -83,9 +107,8 @@ const sortPlaces = (places) => [...places].sort((a, b) => collator.compare(a.nam
 const categoryOf = (place) => WHEN_CHOICES.find((choice) => choice.value === place.when) ?? NO_CATEGORY;
 const categoryTitle = (category) => `${category.emoji ? `${category.emoji} ` : ''}${category.label}`;
 
-/** Lieu dans la liste : émoji et nom, temps effectué cette semaine, temps max par passage. */
-function placeText(place) {
-  const done = getWeeklyTimeSpent(place);
+/** Lieu dans la liste : émoji et nom, temps effectué cette semaine (minutes), temps max par passage. */
+function placeText(place, done) {
   const max = place.weeklyMaxMinutes;
   let time;
   if (max === null || max === undefined) time = `Temps effectué : ${formatHours(done)}`;
@@ -119,6 +142,7 @@ function groupPlaces(places) {
  */
 async function renderPlacePanel(guildId) {
   const groups = groupPlaces(await PatrolPlace.find({ guildId }));
+  const timeSpent = await getWeeklyTimes(guildId);
   const container = new ContainerBuilder().addSectionComponents(
     section('# Lieux de patrouille', button('lieu:add', 'Ajouter un lieu', ButtonStyle.Success)),
   );
@@ -128,7 +152,7 @@ async function renderPlacePanel(guildId) {
   for (const { category, places } of groups) {
     const blocks = [];
     for (const [index, place] of places.entries()) {
-      const block = placeText(place);
+      const block = placeText(place, timeSpent(place));
       if (chars + block.length > LIST_CHARS) {
         blocks.push(`> … et ${places.length - index} autre(s) lieu(x)`);
         break;

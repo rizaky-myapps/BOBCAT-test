@@ -77,6 +77,7 @@ const DEFAULT_GROUPS = [
       MENU_GESTION_LIEUX: '📌',
       MENU_GESTION_SUPERVISEURS: '👤',
       MENU_GESTION_VEHICULES: '🚙',
+      MENU_GESTION_TAGS: '🏷️',
       MENU_GESTION_SEPARATEURS: '🚧',
       MENU_GESTION_BOT: '🤖',
     },

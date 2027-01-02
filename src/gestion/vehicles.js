@@ -7,6 +7,7 @@ const {
   StringSelectMenuBuilder,
 } = require('discord.js');
 const Vehicle = require('../models/Vehicle');
+const { getTags, missionsText } = require('./vehicleTags');
 const { separator } = require('../utils/v2');
 const EMOJI = require('../emoji');
 const {
@@ -37,9 +38,10 @@ const FIELDS = { name: 'nom', otherName: 'nom_autre', plate: 'plaque', km: 'kilo
 /** « Autre » dans la liste des noms : nouveau nom saisi dans le champ texte. */
 const NAME_OTHER = '__autre__';
 
-/** Tags d'un véhicule. */
-const TAGS = [{ value: 'atm', label: 'ATM', description: 'Utilisé seulement pour les sessions ATM' }];
-const tagLabel = (value) => TAGS.find((tag) => tag.value === value)?.label ?? null;
+/** « Aucun tag » dans la liste des tags de « Modifier » : retire tous les tags du véhicule choisi. */
+const TAG_NONE = '__aucun__';
+/** « Modifier » : la liste des tags tient dans le modal s'il y a 3 listes de plaques au plus. */
+const MAX_EDIT_SELECTS_WITH_TAGS = 3;
 const PLATE_FIELDS = Array.from({ length: MAX_EDIT_SELECTS }, (_, i) => `${FIELDS.plate}_${i + 1}`);
 
 /* ------------------------------------------------------------------ */
@@ -87,12 +89,16 @@ function groupVehicles(vehicles) {
   return groups;
 }
 
-function groupText(group) {
+/** Noms des tags d'un véhicule (dans l'ordre des tags du serveur). */
+const vehicleTagNames = (vehicle, tags) => tags.filter((tag) => (vehicle.tags ?? []).some((id) => String(id) === String(tag._id))).map((tag) => tag.name);
+
+function groupText(group, tags = []) {
   const lines = [`### ${group.name}`];
   let chars = lines[0].length;
   for (const [index, vehicle] of group.vehicles.entries()) {
-    const tag = tagLabel(vehicle.tag);
-    const line = `> \`${vehicle.plate}\` • Prochain entretien : **${formatKm(vehicle.nextServiceKm)}**${tag ? ` • Tag : ${tag}` : ''}`;
+    const names = vehicleTagNames(vehicle, tags);
+    const tagText = names.length ? ` • Tag${names.length > 1 ? 's' : ''} : ${names.join(', ')}` : '';
+    const line = `> \`${vehicle.plate}\` • Prochain entretien : **${formatKm(vehicle.nextServiceKm)}**${tagText}`;
     // Limite de caractères d'un message Discord (seulement si un type compte des dizaines de véhicules).
     if (chars + line.length > GROUP_CHARS) {
       lines.push(`> … et ${group.vehicles.length - index} autre(s)`);
@@ -105,11 +111,11 @@ function groupText(group) {
 }
 
 /** Découpe les groupes en pages (nombre de composants et de caractères limités par Discord). */
-function paginate(groups) {
+function paginate(groups, tags) {
   const pages = [[]];
   let chars = 0;
   for (const group of groups) {
-    const length = groupText(group).length;
+    const length = groupText(group, tags).length;
     const page = pages[pages.length - 1];
     if (page.length && (page.length >= GROUPS_PER_PAGE || chars + length > PAGE_CHARS)) {
       pages.push([group]);
@@ -130,7 +136,8 @@ function paginate(groups) {
  */
 async function renderVehiclePanel(guildId, { page = 0, focus } = {}) {
   const vehicles = await Vehicle.find({ guildId });
-  const pages = paginate(groupVehicles(vehicles));
+  const tags = await getTags(guildId);
+  const pages = paginate(groupVehicles(vehicles), tags);
   if (focus) {
     const index = pages.findIndex((groups) => groups.some((group) => sameName(group.name, focus)));
     if (index >= 0) page = index;
@@ -145,7 +152,7 @@ async function renderVehiclePanel(guildId, { page = 0, focus } = {}) {
   if (!vehicles.length) container.addTextDisplayComponents(text('Aucun véhicule enregistré.'));
   for (const group of pages[page]) {
     container.addSectionComponents(
-      section(groupText(group), button(`veh:edit:${group.vehicles[0]._id}:${page}`, truncate(`Modifier : ${group.name}`, 80))),
+      section(groupText(group, tags), button(`veh:edit:${group.vehicles[0]._id}:${page}`, truncate(`Modifier : ${group.name}`, 80))),
     );
   }
 
@@ -172,17 +179,26 @@ const kmField = (value) =>
     value: value === undefined ? undefined : String(value),
   });
 
+/** Option d'un tag dans une liste : nom et missions. */
+const tagOption = (tag, selected = false) => ({
+  label: truncate(tag.name, 100),
+  value: String(tag._id),
+  description: truncate(missionsText(tag), 100),
+  default: selected,
+});
+
 /**
  * « Ajouter un véhicule » : nom (liste des noms déjà enregistrés + « Autre » avec un champ texte),
- * plaque, kilométrage du prochain entretien et tag (facultatif).
+ * plaque, kilométrage du prochain entretien et tags (facultatifs, s'il y a des tags).
  * @param {string[]} names Noms de véhicule déjà enregistrés (triés).
+ * @param {object[]} tags Tags du serveur (/gestion → Tags des véhicules).
  */
-function buildAddModal(page, names) {
+function buildAddModal(page, names, tags = []) {
   const nameChoices = [
     ...names.slice(0, MAX_OPTIONS - 1).map((name) => ({ label: name, value: name })),
     { label: 'Autre', value: NAME_OTHER, description: 'Nouveau nom, à écrire dans le champ suivant', default: !names.length },
   ];
-  return new ModalBuilder()
+  const modal = new ModalBuilder()
     .setCustomId(`veh:addsub:${page}`)
     .setTitle('Ajouter un véhicule')
     .addLabelComponents(
@@ -200,23 +216,29 @@ function buildAddModal(page, names) {
         maxLength: MAX_PLATE_LENGTH,
       }),
       kmField(),
-      new LabelBuilder().setLabel('Tag').setStringSelectMenuComponent(
+    );
+  if (tags.length) {
+    modal.addLabelComponents(
+      new LabelBuilder().setLabel('Tags').setStringSelectMenuComponent(
         new StringSelectMenuBuilder()
           .setCustomId(FIELDS.tag)
           .setPlaceholder('Aucun tag')
           .setRequired(false)
           .setMinValues(0)
-          .setMaxValues(1)
-          .addOptions(TAGS),
+          .setMaxValues(tags.length)
+          .addOptions(tags.map((tag) => tagOption(tag))),
       ),
     );
+  }
+  return modal;
 }
 
 /**
- * « Modifier : <nom> » : plaque (véhicules de ce type) et kilométrage du prochain entretien.
- * Plus de 25 véhicules de ce type : les plaques sont réparties dans plusieurs listes (une seule plaque à choisir).
+ * « Modifier : <nom> » : plaque (véhicules de ce type), kilométrage du prochain entretien et tags (s'il y a des
+ * tags et au plus 3 listes de plaques). Plus de 25 véhicules de ce type : les plaques sont réparties dans plusieurs
+ * listes (une seule plaque à choisir).
  */
-function buildEditModal(group, vehicleId, page) {
+function buildEditModal(group, vehicleId, page, tags = []) {
   const single = group.vehicles.length === 1 ? group.vehicles[0] : null;
   const chunks = [];
   for (let i = 0; i < Math.min(group.vehicles.length, MAX_OPTIONS * MAX_EDIT_SELECTS); i += MAX_OPTIONS) {
@@ -245,7 +267,45 @@ function buildEditModal(group, vehicleId, page) {
     if (chunks.length > 1 && i === 0) label.setDescription('Choisis une seule plaque, dans une des listes.');
     modal.addLabelComponents(label);
   });
-  return modal.addLabelComponents(kmField(single?.nextServiceKm));
+  modal.addLabelComponents(kmField(single?.nextServiceKm));
+  if (tags.length && chunks.length <= MAX_EDIT_SELECTS_WITH_TAGS) {
+    const current = single ? vehicleTagNames(single, tags) : [];
+    modal.addLabelComponents(
+      new LabelBuilder()
+        .setLabel('Tags')
+        .setDescription(
+          single ? 'Vide = tags inchangés ; « Aucun tag » pour les retirer.' : 'Tags du véhicule choisi. Vide = inchangés ; « Aucun tag » pour les retirer.',
+        )
+        .setStringSelectMenuComponent(
+          new StringSelectMenuBuilder()
+            .setCustomId(FIELDS.tag)
+            .setPlaceholder('Tags inchangés')
+            .setRequired(false)
+            .setMinValues(0)
+            .setMaxValues(tags.length + 1)
+            .addOptions(
+              { label: 'Aucun tag', value: TAG_NONE, description: 'Retirer tous les tags du véhicule', default: Boolean(single) && !current.length },
+              ...tags.map((tag) => tagOption(tag, current.includes(tag.name))),
+            ),
+        ),
+    );
+  }
+  return modal;
+}
+
+/**
+ * Tags choisis dans un modal de véhicule (identifiants des tags existants) ; null si la liste est absente ou
+ * laissée vide dans « Modifier » (tags inchangés), [] pour « Aucun tag ».
+ * @param {object[]} tags Tags du serveur.
+ * @param {{ emptyMeansUnchanged?: boolean }} [options]
+ */
+function readTagSelection(interaction, tags, { emptyMeansUnchanged = false } = {}) {
+  const field = interaction.fields.fields.get(FIELDS.tag);
+  if (!field) return emptyMeansUnchanged ? null : [];
+  const values = field.values ?? [];
+  if (!values.length) return emptyMeansUnchanged ? null : [];
+  const ids = values.filter((value) => tags.some((tag) => String(tag._id) === value));
+  return ids.length || values.includes(TAG_NONE) ? ids : null;
 }
 
 /** Plaques choisies dans le modal « Modifier : <nom> » (identifiants des véhicules). */
@@ -271,7 +331,6 @@ module.exports = {
   KM_ERROR,
   MAX_NAME_LENGTH,
   NAME_OTHER,
-  TAGS,
   buildAddModal,
   buildDeleteVehicleModal,
   buildEditModal,
@@ -281,6 +340,8 @@ module.exports = {
   groupVehicles,
   normalizePlate,
   parseKm,
+  readTagSelection,
   renderVehiclePanel,
   sameName,
+  vehicleTagNames,
 };
